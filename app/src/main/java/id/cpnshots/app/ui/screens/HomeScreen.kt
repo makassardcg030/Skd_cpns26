@@ -15,25 +15,29 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import id.cpnshots.app.model.AiProvider
 import id.cpnshots.app.model.BatchData
 import id.cpnshots.app.ui.theme.*
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     batches: List<BatchData>,
+    selectedProvider: AiProvider,
     apiKey: String,
+    getKeyForProvider: (AiProvider) -> String,
     isGenerating: Boolean,
     generationProgress: String,
     generationError: String?,
     onStartBatch: (BatchData) -> Unit,
     onViewResult: (BatchData) -> Unit,
     onGenerateNextBatch: () -> Unit,
-    onSaveApiKey: (String) -> Unit,
+    onSaveProviderSettings: (AiProvider, String) -> Unit,
     onDismissError: () -> Unit
 ) {
     var showApiKeyDialog by remember { mutableStateOf(false) }
-    var tempKey by remember(apiKey) { mutableStateOf(apiKey) }
+    var dialogProvider by remember(selectedProvider, showApiKeyDialog) { mutableStateOf(selectedProvider) }
+    var tempKey by remember(dialogProvider, showApiKeyDialog) { mutableStateOf(getKeyForProvider(dialogProvider)) }
 
     val canCreateNext = batches.isNotEmpty() && batches.last().isCompleted
     val nextBatchNumber = (batches.maxOfOrNull { it.batchNumber } ?: 0) + 1
@@ -44,7 +48,7 @@ fun HomeScreen(
                 title = {
                     Column {
                         Text("CAT SKD CPNS HOTS", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text("Ref: rekrutmencpns.id/materi • Gemini AI", fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
+                        Text("Ref: rekrutmencpns.id/materi • ${selectedProvider.displayName}", fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -54,7 +58,7 @@ fun HomeScreen(
                 ),
                 actions = {
                     IconButton(onClick = { showApiKeyDialog = true }) {
-                        Icon(Icons.Default.Key, contentDescription = "Pengaturan API Key Gemini")
+                        Icon(Icons.Default.Key, contentDescription = "Pengaturan AI & API Key")
                     }
                 }
             )
@@ -79,7 +83,7 @@ fun HomeScreen(
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AmberAccent)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "Pembuat Soal Online: Gemini AI",
+                                "Pembuat Soal Online: ${selectedProvider.displayName}",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
@@ -98,7 +102,7 @@ fun HomeScreen(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = if (apiKey.isBlank()) "Status API Key: Belum diatur (Ketuk ikon kunci di kanan atas)" else "Status API Key: Tersimpan & Siap Online",
+                                text = if (apiKey.isBlank()) "API Key ${selectedProvider.displayName}: Belum diatur (Ketuk ikon kunci)" else "API Key ${selectedProvider.displayName}: Tersimpan & Siap Online",
                                 color = if (apiKey.isBlank()) AmberAccent else Color(0xFFB9F6CA),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
@@ -143,7 +147,7 @@ fun HomeScreen(
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = if (canCreateNext) {
-                                "Batch sebelumnya sudah selesai! Klik tombol di bawah agar Gemini AI membuat 110 soal HOTS baru secara online."
+                                "Batch sebelumnya sudah selesai! Klik tombol di bawah agar ${selectedProvider.displayName} membuat 110 soal HOTS baru secara online."
                             } else {
                                 "Terkunci: Selesaikan dan submit seluruh jawaban pada Batch ${batches.lastOrNull()?.batchNumber ?: 1} terlebih dahulu untuk membuka Batch $nextBatchNumber."
                             },
@@ -167,8 +171,8 @@ fun HomeScreen(
                             Icon(Icons.Default.CloudDownload, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                if (apiKey.isBlank() && canCreateNext) "Atur Gemini API Key & Buat Batch $nextBatchNumber"
-                                else "Generate Batch $nextBatchNumber Sekarang"
+                                if (apiKey.isBlank() && canCreateNext) "Atur API Key & Buat Batch $nextBatchNumber"
+                                else "Generate Batch $nextBatchNumber (${selectedProvider.displayName})"
                             )
                         }
                     }
@@ -180,18 +184,34 @@ fun HomeScreen(
     if (showApiKeyDialog) {
         AlertDialog(
             onDismissRequest = { showApiKeyDialog = false },
-            title = { Text("Pengaturan Gemini API Key", fontWeight = FontWeight.Bold) },
+            title = { Text("Pengaturan AI & API Key", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Pilih Penyedia AI Gratis:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextDark)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AiProvider.entries.forEach { provider ->
+                            FilterChip(
+                                selected = dialogProvider == provider,
+                                onClick = {
+                                    dialogProvider = provider
+                                    tempKey = getKeyForProvider(provider)
+                                },
+                                label = { Text(provider.displayName, fontSize = 12.sp) }
+                            )
+                        }
+                    }
                     Text(
-                        "Masukkan API Key Google Gemini agar aplikasi dapat mengambil soal HOTS baru secara online untuk setiap batch berikutnya. Dapatkan gratis di aistudio.google.com/apikey.",
-                        fontSize = 13.sp,
-                        color = TextMuted
+                        "Dapatkan API Key gratis untuk ${dialogProvider.displayName} di: ${dialogProvider.keyHintUrl}",
+                        fontSize = 12.sp,
+                        color = BlueSecondary
                     )
                     OutlinedTextField(
                         value = tempKey,
                         onValueChange = { tempKey = it },
-                        label = { Text("Gemini API Key") },
+                        label = { Text("API Key ${dialogProvider.displayName}") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -200,11 +220,11 @@ fun HomeScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onSaveApiKey(tempKey)
+                        onSaveProviderSettings(dialogProvider, tempKey)
                         showApiKeyDialog = false
                     }
                 ) {
-                    Text("Simpan")
+                    Text("Simpan & Aktifkan")
                 }
             },
             dismissButton = {
@@ -229,7 +249,7 @@ fun HomeScreen(
                     Text(generationProgress, fontSize = 14.sp, color = TextDark)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Mohon tunggu, Gemini sedang menyusun 110 soal HOTS berbeda...",
+                        "Mohon tunggu, ${selectedProvider.displayName} sedang menyusun 110 soal HOTS berbeda...",
                         fontSize = 12.sp,
                         color = TextMuted
                     )

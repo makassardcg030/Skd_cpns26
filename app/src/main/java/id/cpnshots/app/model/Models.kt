@@ -1,5 +1,21 @@
 package id.cpnshots.app.model
 
+enum class AiProvider(
+    val id: String,
+    val displayName: String,
+    val keyHintUrl: String
+) {
+    GEMINI("gemini", "Gemini AI", "aistudio.google.com/apikey"),
+    GROQ("groq", "Groq (Gratis & Cepat)", "console.groq.com/keys"),
+    OPENROUTER("openrouter", "OpenRouter (:free)", "openrouter.ai/keys");
+
+    companion object {
+        fun fromId(id: String): AiProvider {
+            return entries.firstOrNull { it.id == id } ?: GEMINI
+        }
+    }
+}
+
 enum class QuestionCategory(
     val code: String,
     val fullName: String,

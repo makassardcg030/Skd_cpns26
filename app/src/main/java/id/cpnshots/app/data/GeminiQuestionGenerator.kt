@@ -1,5 +1,6 @@
 package id.cpnshots.app.data
 
+import id.cpnshots.app.model.AiProvider
 import id.cpnshots.app.model.BatchData
 import id.cpnshots.app.model.Question
 import id.cpnshots.app.model.QuestionCategory
@@ -17,6 +18,7 @@ import java.net.URL
 class GeminiQuestionGenerator {
 
     suspend fun generateNewBatch(
+        provider: AiProvider,
         apiKey: String,
         nextBatchNumber: Int,
         previousBatches: List<BatchData>,
@@ -25,15 +27,18 @@ class GeminiQuestionGenerator {
         try {
             val cleanKey = apiKey.trim()
             if (cleanKey.isEmpty()) {
-                return@withContext Result.failure(IllegalArgumentException("API Key Gemini belum diisi. Silakan masukkan API Key di Pengaturan."))
+                return@withContext Result.failure(
+                    IllegalArgumentException("API Key ${provider.displayName} belum diisi. Silakan masukkan API Key di Pengaturan.")
+                )
             }
 
             val recentPrompts = previousBatches.flatMap { it.questions }
                 .takeLast(60)
                 .joinToString(" | ") { "${it.category.code}: ${it.subtopic} (${it.text.take(45)})" }
 
-            onProgress("Gemini AI sedang menyusun 30 soal HOTS TWK (Batch $nextBatchNumber)...")
+            onProgress("${provider.displayName} sedang menyusun 30 soal HOTS TWK (Batch $nextBatchNumber)...")
             val twkQuestions = generateCategoryQuestions(
+                provider = provider,
                 apiKey = cleanKey,
                 batchNumber = nextBatchNumber,
                 category = QuestionCategory.TWK,
@@ -42,8 +47,9 @@ class GeminiQuestionGenerator {
                 avoidSummary = recentPrompts
             )
 
-            onProgress("Gemini AI sedang menyusun 35 soal HOTS TIU (Batch $nextBatchNumber)...")
+            onProgress("${provider.displayName} sedang menyusun 35 soal HOTS TIU (Batch $nextBatchNumber)...")
             val tiuQuestions = generateCategoryQuestions(
+                provider = provider,
                 apiKey = cleanKey,
                 batchNumber = nextBatchNumber,
                 category = QuestionCategory.TIU,
@@ -52,8 +58,9 @@ class GeminiQuestionGenerator {
                 avoidSummary = recentPrompts
             )
 
-            onProgress("Gemini AI sedang menyusun 45 soal HOTS TKP (Batch $nextBatchNumber)...")
+            onProgress("${provider.displayName} sedang menyusun 45 soal HOTS TKP (Batch $nextBatchNumber)...")
             val tkpQuestions = generateCategoryQuestions(
+                provider = provider,
                 apiKey = cleanKey,
                 batchNumber = nextBatchNumber,
                 category = QuestionCategory.TKP,
@@ -67,7 +74,7 @@ class GeminiQuestionGenerator {
                 batchNumber = nextBatchNumber,
                 title = "Batch $nextBatchNumber — Tryout SKD HOTS Online",
                 sourceRef = "https://rekrutmencpns.id/materi#materi",
-                createdBy = "Gemini AI (Online Generator)",
+                createdBy = "${provider.displayName} (Online Generator)",
                 questions = allQuestions
             )
             Result.success(batch)
@@ -77,6 +84,7 @@ class GeminiQuestionGenerator {
     }
 
     private fun generateCategoryQuestions(
+        provider: AiProvider,
         apiKey: String,
         batchNumber: Int,
         category: QuestionCategory,
@@ -123,26 +131,51 @@ class GeminiQuestionGenerator {
             PENTING: Semua soal harus BARU, BERBEDA dari batch sebelumnya (hindari topik/pola identik berikut: ${avoidSummary.take(800)}).
             Setiap soal wajib memiliki 5 pilihan (A, B, C, D, E) dan "explanation" yang jelas, ringkas, dan edukatif.
 
-            Kembalikan HANYA JSON Array valid (tanpa teks pembuka/penutup) dengan format persis:
-            [
-              {
-                "subtopic": "Nama Submateri",
-                "text": "Teks soal HOTS...",
-                "options": [
-                  {"label": "A", "text": "...", "score": 0},
-                  {"label": "B", "text": "...", "score": 5},
-                  {"label": "C", "text": "...", "score": 0},
-                  {"label": "D", "text": "...", "score": 0},
-                  {"label": "E", "text": "...", "score": 0}
-                ],
-                "explanation": "Penjelasan lengkap jawaban paling tepat..."
-              }
-            ]
+            Kembalikan HANYA JSON Object valid (tanpa teks pembuka/penutup) dengan format persis:
+            {
+              "questions": [
+                {
+                  "subtopic": "Nama Submateri",
+                  "text": "Teks soal HOTS...",
+                  "options": [
+                    {"label": "A", "text": "...", "score": 0},
+                    {"label": "B", "text": "...", "score": 5},
+                    {"label": "C", "text": "...", "score": 0},
+                    {"label": "D", "text": "...", "score": 0},
+                    {"label": "E", "text": "...", "score": 0}
+                  ],
+                  "explanation": "Penjelasan lengkap jawaban paling tepat..."
+                }
+              ]
+            }
         """.trimIndent()
 
-        val responseText = callGeminiApi(apiKey, prompt)
-        val cleaned = extractJsonArray(responseText)
-        val arr = JSONArray(cleaned)
+        val responseText = when (provider) {
+            AiProvider.GEMINI -> callGeminiApi(apiKey, prompt)
+            AiProvider.GROQ -> callOpenAiCompatibleApi(
+                endpoint = "https://api.groq.com/openai/v1/chat/completions",
+                apiKey = apiKey,
+                models = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
+                prompt = prompt,
+                extraHeaders = emptyMap()
+            )
+            AiProvider.OPENROUTER -> callOpenAiCompatibleApi(
+                endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                apiKey = apiKey,
+                models = listOf(
+                    "meta-llama/llama-3.3-70b-instruct:free",
+                    "qwen/qwen-2.5-72b-instruct:free",
+                    "google/gemma-3-27b-it:free"
+                ),
+                prompt = prompt,
+                extraHeaders = mapOf(
+                    "HTTP-Referer" to "https://rekrutmencpns.id",
+                    "X-Title" to "CAT SKD CPNS HOTS"
+                )
+            )
+        }
+
+        val arr = extractQuestionsArray(responseText)
         val list = mutableListOf<Question>()
 
         val limit = minOf(arr.length(), count)
@@ -170,20 +203,19 @@ class GeminiQuestionGenerator {
             )
         }
         if (list.isEmpty()) {
-            throw IllegalStateException("Gemini tidak mengembalikan soal ${category.code} yang valid.")
+            throw IllegalStateException("${provider.displayName} tidak mengembalikan soal ${category.code} yang valid.")
         }
         return list
     }
 
     private fun callGeminiApi(apiKey: String, prompt: String): String {
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            connectTimeout = 30000
-            readTimeout = 120000
-            doOutput = true
-        }
+        val candidateModels = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.8-flash",
+            "gemini-2.5-flash"
+        )
+        var lastError = ""
 
         val bodyJson = JSONObject().apply {
             put("contents", JSONArray().apply {
@@ -200,42 +232,152 @@ class GeminiQuestionGenerator {
                 put("responseMimeType", "application/json")
             })
         }
+        val payload = bodyJson.toString()
 
-        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-            writer.write(bodyJson.toString())
-            writer.flush()
+        for (model in candidateModels) {
+            for (attempt in 1..2) {
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    connectTimeout = 30000
+                    readTimeout = 120000
+                    doOutput = true
+                }
+
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(payload)
+                    writer.flush()
+                }
+
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val rawResponse = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+
+                if (code in 200..299) {
+                    val respObj = JSONObject(rawResponse)
+                    return respObj
+                        .getJSONArray("candidates")
+                        .getJSONObject(0)
+                        .getJSONObject("content")
+                        .getJSONArray("parts")
+                        .getJSONObject(0)
+                        .getString("text")
+                }
+
+                lastError = "Gemini API Error ($code) [$model]: $rawResponse"
+                if (code == 404) break
+                if (code in listOf(429, 500, 503)) {
+                    if (attempt == 1) {
+                        Thread.sleep(2500L)
+                        continue
+                    }
+                    break
+                }
+                throw RuntimeException(lastError)
+            }
         }
-
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val rawResponse = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
-
-        if (code !in 200..299) {
-            throw RuntimeException("Gemini API Error ($code): $rawResponse")
-        }
-
-        val respObj = JSONObject(rawResponse)
-        return respObj
-            .getJSONArray("candidates")
-            .getJSONObject(0)
-            .getJSONObject("content")
-            .getJSONArray("parts")
-            .getJSONObject(0)
-            .getString("text")
+        throw RuntimeException(lastError)
     }
 
-    private fun extractJsonArray(raw: String): String {
+    private fun callOpenAiCompatibleApi(
+        endpoint: String,
+        apiKey: String,
+        models: List<String>,
+        prompt: String,
+        extraHeaders: Map<String, String>
+    ): String {
+        var lastError = ""
+        for (model in models) {
+            for (attempt in 1..2) {
+                val url = URL(endpoint)
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("Authorization", "Bearer $apiKey")
+                    extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+                    connectTimeout = 30000
+                    readTimeout = 120000
+                    doOutput = true
+                }
+
+                val bodyJson = JSONObject().apply {
+                    put("model", model)
+                    put("temperature", 0.85)
+                    put("response_format", JSONObject().put("type", "json_object"))
+                    put("messages", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("role", "system")
+                            put("content", "Anda adalah pembuat soal CPNS HOTS. Kembalikan hanya JSON valid dengan key 'questions'.")
+                        })
+                        put(JSONObject().apply {
+                            put("role", "user")
+                            put("content", prompt)
+                        })
+                    })
+                }
+
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(bodyJson.toString())
+                    writer.flush()
+                }
+
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val rawResponse = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+
+                if (code in 200..299) {
+                    val respObj = JSONObject(rawResponse)
+                    return respObj
+                        .getJSONArray("choices")
+                        .getJSONObject(0)
+                        .getJSONObject("message")
+                        .getString("content")
+                }
+
+                lastError = "API Error ($code) [$model]: $rawResponse"
+                if (code == 404) break
+                if (code in listOf(429, 500, 502, 503)) {
+                    if (attempt == 1) {
+                        Thread.sleep(2500L)
+                        continue
+                    }
+                    break
+                }
+                throw RuntimeException(lastError)
+            }
+        }
+        throw RuntimeException(lastError)
+    }
+
+    private fun extractQuestionsArray(raw: String): JSONArray {
         val trimmed = raw.trim()
             .removePrefix("```json")
             .removePrefix("```")
             .removeSuffix("```")
             .trim()
-        val start = trimmed.indexOf('[')
-        val end = trimmed.lastIndexOf(']')
-        return if (start >= 0 && end > start) {
-            trimmed.substring(start, end + 1)
-        } else {
-            trimmed
+
+        // Coba parse sebagai JSONObject {"questions": [...]}
+        val objStart = trimmed.indexOf('{')
+        val arrStart = trimmed.indexOf('[')
+
+        if (objStart >= 0 && (arrStart < 0 || objStart < arrStart)) {
+            val objEnd = trimmed.lastIndexOf('}')
+            if (objEnd > objStart) {
+                val obj = JSONObject(trimmed.substring(objStart, objEnd + 1))
+                if (obj.has("questions")) {
+                    return obj.getJSONArray("questions")
+                }
+            }
         }
+
+        if (arrStart >= 0) {
+            val arrEnd = trimmed.lastIndexOf(']')
+            if (arrEnd > arrStart) {
+                return JSONArray(trimmed.substring(arrStart, arrEnd + 1))
+            }
+        }
+
+        return JSONArray(trimmed)
     }
 }

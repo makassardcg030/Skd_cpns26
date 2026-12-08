@@ -1,6 +1,7 @@
 package id.cpnshots.app.data
 
 import android.content.Context
+import id.cpnshots.app.model.AiProvider
 import id.cpnshots.app.model.BatchData
 import id.cpnshots.app.model.Question
 import id.cpnshots.app.model.QuestionCategory
@@ -14,12 +15,31 @@ class BatchRepository(private val context: Context) {
     private val prefs = context.getSharedPreferences("cpns_hots_prefs", Context.MODE_PRIVATE)
     private val storageFile = File(context.filesDir, "batches_v1.json")
 
-    fun getGeminiApiKey(): String {
-        return prefs.getString("gemini_api_key", "") ?: ""
+    fun getSelectedProvider(): AiProvider {
+        val id = prefs.getString("selected_provider", AiProvider.GEMINI.id) ?: AiProvider.GEMINI.id
+        return AiProvider.fromId(id)
     }
 
-    fun saveGeminiApiKey(key: String) {
-        prefs.edit().putString("gemini_api_key", key.trim()).apply()
+    fun saveSelectedProvider(provider: AiProvider) {
+        prefs.edit().putString("selected_provider", provider.id).apply()
+    }
+
+    fun getApiKey(provider: AiProvider): String {
+        val keyName = when (provider) {
+            AiProvider.GEMINI -> "gemini_api_key"
+            AiProvider.GROQ -> "groq_api_key"
+            AiProvider.OPENROUTER -> "openrouter_api_key"
+        }
+        return prefs.getString(keyName, "") ?: ""
+    }
+
+    fun saveApiKey(provider: AiProvider, key: String) {
+        val keyName = when (provider) {
+            AiProvider.GEMINI -> "gemini_api_key"
+            AiProvider.GROQ -> "groq_api_key"
+            AiProvider.OPENROUTER -> "openrouter_api_key"
+        }
+        prefs.edit().putString(keyName, key.trim()).apply()
     }
 
     fun loadBatches(): List<BatchData> {

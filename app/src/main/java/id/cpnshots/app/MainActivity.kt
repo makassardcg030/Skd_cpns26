@@ -26,7 +26,8 @@ class MainActivity : ComponentActivity() {
             CPNSHotsTheme {
                 val scope = rememberCoroutineScope()
                 var batches by remember { mutableStateOf(repository.loadBatches()) }
-                var apiKey by remember { mutableStateOf(repository.getGeminiApiKey()) }
+                var selectedProvider by remember { mutableStateOf(repository.getSelectedProvider()) }
+                var apiKey by remember { mutableStateOf(repository.getApiKey(selectedProvider)) }
                 var currentScreen by remember { mutableStateOf(ScreenState.HOME) }
                 var activeBatchNumber by remember { mutableIntStateOf(1) }
 
@@ -40,7 +41,9 @@ class MainActivity : ComponentActivity() {
                     ScreenState.HOME -> {
                         HomeScreen(
                             batches = batches,
+                            selectedProvider = selectedProvider,
                             apiKey = apiKey,
+                            getKeyForProvider = { p -> repository.getApiKey(p) },
                             isGenerating = isGenerating,
                             generationProgress = generationProgress,
                             generationError = generationError,
@@ -55,9 +58,10 @@ class MainActivity : ComponentActivity() {
                             onGenerateNextBatch = {
                                 val nextNum = (batches.maxOfOrNull { it.batchNumber } ?: 0) + 1
                                 isGenerating = true
-                                generationProgress = "Menghubungkan ke Gemini AI..."
+                                generationProgress = "Menghubungkan ke ${selectedProvider.displayName}..."
                                 scope.launch {
                                     val result = generator.generateNewBatch(
+                                        provider = selectedProvider,
                                         apiKey = apiKey,
                                         nextBatchNumber = nextNum,
                                         previousBatches = batches,
@@ -69,13 +73,15 @@ class MainActivity : ComponentActivity() {
                                         batches = updated
                                         repository.saveBatches(updated)
                                     }.onFailure { err ->
-                                        generationError = err.message ?: "Terjadi kesalahan saat menghubungi Gemini AI."
+                                        generationError = err.message ?: "Terjadi kesalahan saat menghubungi ${selectedProvider.displayName}."
                                     }
                                 }
                             },
-                            onSaveApiKey = { newKey ->
+                            onSaveProviderSettings = { newProvider, newKey ->
+                                selectedProvider = newProvider
                                 apiKey = newKey.trim()
-                                repository.saveGeminiApiKey(apiKey)
+                                repository.saveSelectedProvider(newProvider)
+                                repository.saveApiKey(newProvider, apiKey)
                             },
                             onDismissError = { generationError = null }
                         )
