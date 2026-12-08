@@ -1,0 +1,70 @@
+package id.cpnshots.app.model
+
+enum class QuestionCategory(
+    val code: String,
+    val fullName: String,
+    val targetCount: Int,
+    val maxScore: Int,
+    val passingGrade: Int
+) {
+    TWK("TWK", "Tes Wawasan Kebangsaan", 30, 150, 65),
+    TIU("TIU", "Tes Intelegensi Umum", 35, 175, 80),
+    TKP("TKP", "Tes Karakteristik Pribadi", 45, 225, 166);
+
+    companion object {
+        fun fromCode(code: String): QuestionCategory {
+            return entries.firstOrNull { it.code.equals(code.trim(), ignoreCase = true) } ?: TWK
+        }
+    }
+}
+
+data class QuestionOption(
+    val label: String,
+    val text: String,
+    val score: Int
+)
+
+data class Question(
+    val id: String,
+    val number: Int,
+    val category: QuestionCategory,
+    val subtopic: String,
+    val text: String,
+    val options: List<QuestionOption>,
+    val explanation: String
+)
+
+data class BatchData(
+    val batchNumber: Int,
+    val title: String,
+    val sourceRef: String,
+    val createdBy: String,
+    val questions: List<Question>,
+    val userAnswers: Map<String, Int> = emptyMap(),
+    val isCompleted: Boolean = false,
+    val twkScore: Int = 0,
+    val tiuScore: Int = 0,
+    val tkpScore: Int = 0,
+    val totalScore: Int = 0
+) {
+    fun isQuestionCorrect(question: Question): Boolean {
+        val selectedIndex = userAnswers[question.id] ?: return false
+        val option = question.options.getOrNull(selectedIndex) ?: return false
+        return option.score == 5
+    }
+
+    fun getSelectedScore(question: Question): Int {
+        val selectedIndex = userAnswers[question.id] ?: return 0
+        return question.options.getOrNull(selectedIndex)?.score ?: 0
+    }
+
+    fun getWrongQuestions(): List<Question> {
+        return questions.filter { !isQuestionCorrect(it) }
+    }
+
+    fun isPassedAllThresholds(): Boolean {
+        return twkScore >= QuestionCategory.TWK.passingGrade &&
+            tiuScore >= QuestionCategory.TIU.passingGrade &&
+            tkpScore >= QuestionCategory.TKP.passingGrade
+    }
+}
