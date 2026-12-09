@@ -23,3 +23,11 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
 3. Buka tab **Actions** di repository GitHub Anda.
 4. Workflow **Build Android APK** akan berjalan otomatis (atau klik **Run workflow**).
 5. Setelah selesai, unduh file APK pada bagian **Artifacts** -> `CPNS-HOTS-CAT-App-Debug`.
+
+## Pembaruan: Model Otomatis, Batch Bertahap, Hemat Token, Pause
+- **Tanpa hardcode model**: daftar model diambil langsung dari API (Gemini, Groq, OpenRouter), disaring dan diurutkan memakai `app/src/main/assets/model_config.json`. Model yang dihapus (404) otomatis dilewati 24 jam, model yang sibuk (503) dilewati sementara, dan model terakhir yang berhasil dicoba lebih dulu. Untuk mengubah aturan cukup edit JSON tersebut, tanpa ubah kode.
+- **Retry cerdas**: 503/429/5xx dicoba ulang dengan exponential backoff + jitter (mengikuti `Retry-After`/`retryDelay`), lalu pindah ke model berikutnya. Error ditampilkan ramah, bukan JSON mentah.
+- **Batch bertahap**: 110 soal dibuat per potongan (default 10 soal, atur `chunkSize`). Tiap potongan langsung tersimpan sebagai draf; jika gagal atau dijeda, tombol berubah menjadi **Lanjutkan Batch N (x/110 soal)** tanpa mengulang dari awal.
+- **Hemat token**: prompt ringkas, format JSON berkunci pendek, pembahasan maksimal 2 kalimat, `maxOutputTokens` disesuaikan jumlah soal, dan hanya beberapa judul soal lama yang dikirim agar tidak duplikat. Kisi-kisi ada di `assets/syllabus.json`.
+- **Menu Pause ujian**: ikon jeda di bar atas (atau tombol Back) menghentikan waktu dan menyembunyikan soal. Jawaban, posisi soal, dan sisa waktu tersimpan, sehingga ujian bisa ditinggal, bahkan aplikasi ditutup, lalu dilanjutkan dari beranda. Ujian otomatis dijeda saat aplikasi masuk background.
+- **Jeda pembuatan soal**: dialog pembuatan batch punya tombol **Jeda** dengan progres `x / 110 soal`.
