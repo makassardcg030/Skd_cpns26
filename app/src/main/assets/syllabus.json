@@ -1,0 +1,31 @@
+{
+  "TWK": {
+    "rule": "Studi kasus analitis berbasis kisi-kisi rekrutmencpns.id/materi. Tepat 1 opsi benar, 4 pengecoh yang masuk akal.",
+    "subtopics": [
+      { "name": "Nasionalisme", "count": 6 },
+      { "name": "Integritas", "count": 6 },
+      { "name": "Bela Negara", "count": 6 },
+      { "name": "Empat Konsensus Kebangsaan (Pancasila, UUD 1945, NKRI, Bhinneka Tunggal Ika)", "count": 6 },
+      { "name": "Bahasa Indonesia (kalimat efektif, ejaan, evaluasi & refleksi teks)", "count": 6 }
+    ]
+  },
+  "TIU": {
+    "rule": "Penalaran tingkat tinggi; jawaban harus pasti dan dapat dihitung/ditalar. Tepat 1 opsi benar.",
+    "subtopics": [
+      { "name": "Verbal (silogisme, penalaran induktif, penalaran analitis)", "count": 12 },
+      { "name": "Numerik (berhitung cepat, deret angka bertingkat/tabel, perbandingan kuantitatif, soal cerita)", "count": 14 },
+      { "name": "Figural berbasis teks (serial, analogi, matriks 3x3 dengan simbol Unicode ▲ ● ■ ◆ ★)", "count": 9 }
+    ]
+  },
+  "TKP": {
+    "rule": "Dilema situasional dunia kerja ASN; kelima opsi masuk akal tetapi bernilai berbeda.",
+    "subtopics": [
+      { "name": "Pelayanan Publik", "count": 8 },
+      { "name": "Jejaring Kerja", "count": 7 },
+      { "name": "Sosial Budaya", "count": 7 },
+      { "name": "Adaptasi terhadap Perkembangan TIK", "count": 8 },
+      { "name": "Profesionalisme", "count": 8 },
+      { "name": "Anti Radikalisme", "count": 7 }
+    ]
+  }
+}
