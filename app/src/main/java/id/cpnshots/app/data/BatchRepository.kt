@@ -3,9 +3,11 @@ package id.cpnshots.app.data
 import android.content.Context
 import id.cpnshots.app.model.AiProvider
 import id.cpnshots.app.model.BatchData
+import id.cpnshots.app.model.DraftBatch
 import id.cpnshots.app.model.Question
 import id.cpnshots.app.model.QuestionCategory
 import id.cpnshots.app.model.QuestionOption
+import id.cpnshots.app.model.QuizProgress
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -14,6 +16,7 @@ class BatchRepository(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("cpns_hots_prefs", Context.MODE_PRIVATE)
     private val storageFile = File(context.filesDir, "batches_v1.json")
+    private val draftFile = File(context.filesDir, "draft_batch_v1.json")
 
     fun getSelectedProvider(): AiProvider {
         val id = prefs.getString("selected_provider", AiProvider.GEMINI.id) ?: AiProvider.GEMINI.id
@@ -25,22 +28,20 @@ class BatchRepository(private val context: Context) {
     }
 
     fun getApiKey(provider: AiProvider): String {
-        val keyName = when (provider) {
-            AiProvider.GEMINI -> "gemini_api_key"
-            AiProvider.GROQ -> "groq_api_key"
-            AiProvider.OPENROUTER -> "openrouter_api_key"
-        }
-        return prefs.getString(keyName, "") ?: ""
+        return prefs.getString(keyName(provider), "") ?: ""
     }
 
     fun saveApiKey(provider: AiProvider, key: String) {
-        val keyName = when (provider) {
-            AiProvider.GEMINI -> "gemini_api_key"
-            AiProvider.GROQ -> "groq_api_key"
-            AiProvider.OPENROUTER -> "openrouter_api_key"
-        }
-        prefs.edit().putString(keyName, key.trim()).apply()
+        prefs.edit().putString(keyName(provider), key.trim()).apply()
     }
+
+    private fun keyName(provider: AiProvider) = when (provider) {
+        AiProvider.GEMINI -> "gemini_api_key"
+        AiProvider.GROQ -> "groq_api_key"
+        AiProvider.OPENROUTER -> "openrouter_api_key"
+    }
+
+    // ---------- Batch ----------
 
     fun loadBatches(): List<BatchData> {
         if (!storageFile.exists()) {
@@ -62,7 +63,93 @@ class BatchRepository(private val context: Context) {
     fun saveBatches(batches: List<BatchData>) {
         val arr = JSONArray()
         batches.forEach { arr.put(serializeBatch(it)) }
-        storageFile.writeText(arr.toString(), Charsets.UTF_8)
+        writeAtomic(storageFile, arr.toString())
+    }
+
+    // ---------- Draf pembuatan batch (bertahap) ----------
+
+    fun loadDraft(batchNumber: Int): DraftBatch? {
+        if (!draftFile.exists()) return null
+        return try {
+            val obj = JSONObject(draftFile.readText(Charsets.UTF_8))
+            if (obj.getInt("batchNumber") != batchNumber) return null
+            val arr = obj.getJSONArray("questions")
+            DraftBatch(batchNumber, (0 until arr.length()).map { questionFromJson(arr.getJSONObject(it)) })
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveDraft(draft: DraftBatch) {
+        val obj = JSONObject()
+        obj.put("batchNumber", draft.batchNumber)
+        val arr = JSONArray()
+        draft.questions.forEach { arr.put(questionToJson(it)) }
+        obj.put("questions", arr)
+        writeAtomic(draftFile, obj.toString())
+    }
+
+    fun clearDraft() {
+        if (draftFile.exists()) draftFile.delete()
+    }
+
+    // ---------- Progres ujian (pause / lanjutkan) ----------
+
+    fun saveQuizProgress(p: QuizProgress) {
+        val obj = JSONObject()
+        obj.put("batchNumber", p.batchNumber)
+        obj.put("currentIndex", p.currentIndex)
+        obj.put("remainingSeconds", p.remainingSeconds)
+        obj.put("savedAt", p.savedAt)
+        val ans = JSONObject()
+        p.answers.forEach { (k, v) -> ans.put(k, v) }
+        obj.put("answers", ans)
+        prefs.edit().putString("quiz_progress_${p.batchNumber}", obj.toString()).apply()
+    }
+
+    fun clearQuizProgress(batchNumber: Int) {
+        prefs.edit().remove("quiz_progress_$batchNumber").apply()
+    }
+
+    fun loadAllQuizProgress(): Map<Int, QuizProgress> {
+        val out = mutableMapOf<Int, QuizProgress>()
+        prefs.all.forEach { (k, v) ->
+            if (k.startsWith("quiz_progress_") && v is String) {
+                try {
+                    val o = JSONObject(v)
+                    val ansObj = o.optJSONObject("answers")
+                    val answers = mutableMapOf<String, Int>()
+                    if (ansObj != null) {
+                        val keys = ansObj.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            answers[key] = ansObj.getInt(key)
+                        }
+                    }
+                    val p = QuizProgress(
+                        batchNumber = o.getInt("batchNumber"),
+                        answers = answers,
+                        currentIndex = o.optInt("currentIndex", 0),
+                        remainingSeconds = o.optInt("remainingSeconds", 100 * 60),
+                        savedAt = o.optLong("savedAt", 0L)
+                    )
+                    out[p.batchNumber] = p
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return out
+    }
+
+    // ---------- Internal ----------
+
+    private fun writeAtomic(file: File, text: String) {
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text, Charsets.UTF_8)
+            tmp.delete()
+        }
     }
 
     private fun loadInitialAssetBatch(): BatchData {
@@ -70,29 +157,50 @@ class BatchRepository(private val context: Context) {
         return parseBatch(JSONObject(raw))
     }
 
-    private fun parseBatch(obj: JSONObject): BatchData {
-        val questionsArr = obj.getJSONArray("questions")
-        val questions = (0 until questionsArr.length()).map { idx ->
-            val qObj = questionsArr.getJSONObject(idx)
-            val optsArr = qObj.getJSONArray("options")
-            val options = (0 until optsArr.length()).map { oIdx ->
-                val oObj = optsArr.getJSONObject(oIdx)
-                QuestionOption(
-                    label = oObj.getString("label"),
-                    text = oObj.getString("text"),
-                    score = oObj.getInt("score")
-                )
-            }
-            Question(
-                id = qObj.getString("id"),
-                number = qObj.getInt("number"),
-                category = QuestionCategory.fromCode(qObj.getString("category")),
-                subtopic = qObj.optString("subtopic", ""),
-                text = qObj.getString("text"),
-                options = options,
-                explanation = qObj.getString("explanation")
+    private fun questionFromJson(qObj: JSONObject): Question {
+        val optsArr = qObj.getJSONArray("options")
+        val options = (0 until optsArr.length()).map { oIdx ->
+            val oObj = optsArr.getJSONObject(oIdx)
+            QuestionOption(
+                label = oObj.getString("label"),
+                text = oObj.getString("text"),
+                score = oObj.getInt("score")
             )
         }
+        return Question(
+            id = qObj.getString("id"),
+            number = qObj.getInt("number"),
+            category = QuestionCategory.fromCode(qObj.getString("category")),
+            subtopic = qObj.optString("subtopic", ""),
+            text = qObj.getString("text"),
+            options = options,
+            explanation = qObj.getString("explanation")
+        )
+    }
+
+    private fun questionToJson(q: Question): JSONObject {
+        val qObj = JSONObject()
+        qObj.put("id", q.id)
+        qObj.put("number", q.number)
+        qObj.put("category", q.category.code)
+        qObj.put("subtopic", q.subtopic)
+        qObj.put("text", q.text)
+        qObj.put("explanation", q.explanation)
+        val oArr = JSONArray()
+        q.options.forEach { opt ->
+            val oObj = JSONObject()
+            oObj.put("label", opt.label)
+            oObj.put("text", opt.text)
+            oObj.put("score", opt.score)
+            oArr.put(oObj)
+        }
+        qObj.put("options", oArr)
+        return qObj
+    }
+
+    private fun parseBatch(obj: JSONObject): BatchData {
+        val questionsArr = obj.getJSONArray("questions")
+        val questions = (0 until questionsArr.length()).map { questionFromJson(questionsArr.getJSONObject(it)) }
 
         val answersObj = obj.optJSONObject("userAnswers")
         val userAnswers = mutableMapOf<String, Int>()
@@ -136,25 +244,7 @@ class BatchRepository(private val context: Context) {
         obj.put("userAnswers", ansObj)
 
         val qArr = JSONArray()
-        batch.questions.forEach { q ->
-            val qObj = JSONObject()
-            qObj.put("id", q.id)
-            qObj.put("number", q.number)
-            qObj.put("category", q.category.code)
-            qObj.put("subtopic", q.subtopic)
-            qObj.put("text", q.text)
-            qObj.put("explanation", q.explanation)
-            val oArr = JSONArray()
-            q.options.forEach { opt ->
-                val oObj = JSONObject()
-                oObj.put("label", opt.label)
-                oObj.put("text", opt.text)
-                oObj.put("score", opt.score)
-                oArr.put(oObj)
-            }
-            qObj.put("options", oArr)
-            qArr.put(qObj)
-        }
+        batch.questions.forEach { qArr.put(questionToJson(it)) }
         obj.put("questions", qArr)
         return obj
     }

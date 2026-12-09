@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.cpnshots.app.model.AiProvider
 import id.cpnshots.app.model.BatchData
+import id.cpnshots.app.model.QuestionCategory
+import id.cpnshots.app.model.QuizProgress
 import id.cpnshots.app.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -28,10 +30,15 @@ fun HomeScreen(
     getKeyForProvider: (AiProvider) -> String,
     isGenerating: Boolean,
     generationProgress: String,
+    generationDone: Int,
+    generationTotal: Int,
+    draftDone: Int,
+    progressByBatch: Map<Int, QuizProgress>,
     generationError: String?,
     onStartBatch: (BatchData) -> Unit,
     onViewResult: (BatchData) -> Unit,
     onGenerateNextBatch: () -> Unit,
+    onPauseGeneration: () -> Unit,
     onSaveProviderSettings: (AiProvider, String) -> Unit,
     onDismissError: () -> Unit
 ) {
@@ -116,6 +123,7 @@ fun HomeScreen(
             items(batches, key = { it.batchNumber }) { batch ->
                 BatchCard(
                     batch = batch,
+                    progress = progressByBatch[batch.batchNumber],
                     onStart = { onStartBatch(batch) },
                     onViewResult = { onViewResult(batch) }
                 )
@@ -146,8 +154,10 @@ fun HomeScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = if (canCreateNext) {
-                                "Batch sebelumnya sudah selesai! Klik tombol di bawah agar ${selectedProvider.displayName} membuat 110 soal HOTS baru secara online."
+                            text = if (canCreateNext && draftDone > 0) {
+                                "Draf tersimpan: $draftDone dari ${QuestionCategory.entries.sumOf { it.targetCount }} soal sudah jadi. Lanjutkan tanpa mengulang dari awal."
+                            } else if (canCreateNext) {
+                                "Batch sebelumnya sudah selesai! Klik tombol di bawah agar ${selectedProvider.displayName} membuat 110 soal HOTS baru secara bertahap."
                             } else {
                                 "Terkunci: Selesaikan dan submit seluruh jawaban pada Batch ${batches.lastOrNull()?.batchNumber ?: 1} terlebih dahulu untuk membuka Batch $nextBatchNumber."
                             },
@@ -171,8 +181,11 @@ fun HomeScreen(
                             Icon(Icons.Default.CloudDownload, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                if (apiKey.isBlank() && canCreateNext) "Atur API Key & Buat Batch $nextBatchNumber"
-                                else "Generate Batch $nextBatchNumber (${selectedProvider.displayName})"
+                                when {
+                                    apiKey.isBlank() && canCreateNext -> "Atur API Key & Buat Batch $nextBatchNumber"
+                                    draftDone > 0 -> "Lanjutkan Batch $nextBatchNumber ($draftDone/${QuestionCategory.entries.sumOf { it.targetCount }} soal)"
+                                    else -> "Generate Batch $nextBatchNumber (${selectedProvider.displayName})"
+                                }
                             )
                         }
                     }
@@ -244,18 +257,30 @@ fun HomeScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    CircularProgressIndicator(color = NavyPrimary)
-                    Spacer(Modifier.height(16.dp))
-                    Text(generationProgress, fontSize = 14.sp, color = TextDark)
+                    LinearProgressIndicator(
+                        progress = { if (generationTotal > 0) generationDone.toFloat() / generationTotal else 0f },
+                        color = NavyPrimary,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text("$generationDone / $generationTotal soal", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextDark)
+                    Spacer(Modifier.height(10.dp))
+                    Text(generationProgress, fontSize = 13.sp, color = TextDark)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Mohon tunggu, ${selectedProvider.displayName} sedang menyusun 110 soal HOTS berbeda...",
+                        "Dibuat bertahap dan tersimpan otomatis. Tekan Jeda kapan saja, lalu lanjutkan nanti tanpa mengulang.",
                         fontSize = 12.sp,
                         color = TextMuted
                     )
                 }
             },
-            confirmButton = {}
+            confirmButton = {
+                OutlinedButton(onClick = onPauseGeneration) {
+                    Icon(Icons.Default.Pause, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Jeda")
+                }
+            }
         )
     }
 
@@ -276,6 +301,7 @@ fun HomeScreen(
 @Composable
 private fun BatchCard(
     batch: BatchData,
+    progress: QuizProgress?,
     onStart: () -> Unit,
     onViewResult: () -> Unit
 ) {
@@ -340,6 +366,24 @@ private fun BatchCard(
                 }
             }
 
+            if (progress != null) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    color = Color(0xFFFFF8E1),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "Dijeda • ${progress.answers.size}/${batch.questions.size} terjawab • sisa waktu " +
+                            String.format("%02d:%02d", progress.remainingSeconds / 60, progress.remainingSeconds % 60),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFF57F17),
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 if (batch.isCompleted) {
@@ -355,7 +399,7 @@ private fun BatchCard(
                         onClick = onStart,
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Text("Ulangi", fontSize = 13.sp)
+                        Text(if (progress != null) "Lanjutkan" else "Ulangi", fontSize = 13.sp)
                     }
                 } else {
                     Button(
@@ -366,7 +410,10 @@ private fun BatchCard(
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Mulai Kerjakan Batch ${batch.batchNumber}")
+                        Text(
+                            if (progress != null) "Lanjutkan Batch ${batch.batchNumber}"
+                            else "Mulai Kerjakan Batch ${batch.batchNumber}"
+                        )
                     }
                 }
             }
