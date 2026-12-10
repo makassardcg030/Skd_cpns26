@@ -19,6 +19,7 @@ import id.cpnshots.app.model.AiProvider
 import id.cpnshots.app.model.BatchData
 import id.cpnshots.app.model.QuestionCategory
 import id.cpnshots.app.model.QuizProgress
+import id.cpnshots.app.service.GenState
 import id.cpnshots.app.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -28,20 +29,22 @@ fun HomeScreen(
     selectedProvider: AiProvider,
     apiKey: String,
     getKeyForProvider: (AiProvider) -> String,
-    isGenerating: Boolean,
-    generationProgress: String,
-    generationDone: Int,
-    generationTotal: Int,
+    gen: GenState,
+    showGenerationDialog: Boolean,
     draftDone: Int,
     progressByBatch: Map<Int, QuizProgress>,
-    generationError: String?,
+    verifyAnswers: Boolean,
+    onVerifyAnswersChange: (Boolean) -> Unit,
     onStartBatch: (BatchData) -> Unit,
     onViewResult: (BatchData) -> Unit,
     onGenerateNextBatch: () -> Unit,
     onPauseGeneration: () -> Unit,
+    onShowGenerationDialog: () -> Unit,
+    onHideGenerationDialog: () -> Unit,
     onSaveProviderSettings: (AiProvider, String) -> Unit,
     onDismissError: () -> Unit
 ) {
+    val generationError = gen.error
     var showApiKeyDialog by remember { mutableStateOf(false) }
     var dialogProvider by remember(selectedProvider, showApiKeyDialog) { mutableStateOf(selectedProvider) }
     var tempKey by remember(dialogProvider, showApiKeyDialog) { mutableStateOf(getKeyForProvider(dialogProvider)) }
@@ -153,6 +156,13 @@ fun HomeScreen(
                             )
                         }
                         Spacer(Modifier.height(6.dp))
+                        if (gen.running) {
+                            RunningPanel(
+                                gen = gen,
+                                onShowDetail = onShowGenerationDialog,
+                                onPause = onPauseGeneration
+                            )
+                        } else {
                         Text(
                             text = if (canCreateNext && draftDone > 0) {
                                 "Draf tersimpan: $draftDone dari ${QuestionCategory.entries.sumOf { it.targetCount }} soal sudah jadi. Lanjutkan tanpa mengulang dari awal."
@@ -173,7 +183,7 @@ fun HomeScreen(
                                     onGenerateNextBatch()
                                 }
                             },
-                            enabled = canCreateNext && !isGenerating,
+                            enabled = canCreateNext,
                             colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary),
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(10.dp)
@@ -187,6 +197,7 @@ fun HomeScreen(
                                     else -> "Generate Batch $nextBatchNumber (${selectedProvider.displayName})"
                                 }
                             )
+                        }
                         }
                     }
                 }
@@ -228,6 +239,21 @@ fun HomeScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Verifikasi jawaban (AI kedua)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextDark)
+                            Text(
+                                "AI kedua menjawab soal TWK/TIU tanpa melihat kunci; yang tidak cocok dibuang dan dibuat ulang. Lebih akurat, tapi sedikit lebih lama dan boros token.",
+                                fontSize = 11.sp,
+                                color = TextMuted
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(checked = verifyAnswers, onCheckedChange = onVerifyAnswersChange)
+                    }
                 }
             },
             confirmButton = {
@@ -248,33 +274,48 @@ fun HomeScreen(
         )
     }
 
-    if (isGenerating) {
+    if (gen.running && showGenerationDialog) {
         AlertDialog(
-            onDismissRequest = {},
-            title = { Text("Membuat Batch Baru...", fontWeight = FontWeight.Bold) },
+            onDismissRequest = onHideGenerationDialog,
+            title = { Text("Membuat Batch ${gen.batchNumber}...", fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     LinearProgressIndicator(
-                        progress = { if (generationTotal > 0) generationDone.toFloat() / generationTotal else 0f },
+                        progress = { if (gen.total > 0) gen.done.toFloat() / gen.total else 0f },
                         color = NavyPrimary,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
-                    Text("$generationDone / $generationTotal soal", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextDark)
+                    Text("${gen.done} / ${gen.total} soal", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextDark)
                     Spacer(Modifier.height(10.dp))
-                    Text(generationProgress, fontSize = 13.sp, color = TextDark)
-                    Spacer(Modifier.height(6.dp))
                     Text(
-                        "Dibuat bertahap dan tersimpan otomatis. Tekan Jeda kapan saja, lalu lanjutkan nanti tanpa mengulang.",
+                        "Model: " + (if (gen.model.isNotEmpty()) "${gen.provider} • ${gen.model}" else "memilih model..."),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = NavyPrimary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(gen.message, fontSize = 12.sp, color = TextDark)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Tekan Latar Belakang untuk menutup jendela ini; proses tetap berjalan dan progresnya tampil di notifikasi/status bar. Soal tersimpan otomatis, Jeda kapan saja.",
                         fontSize = 12.sp,
                         color = TextMuted
                     )
                 }
             },
             confirmButton = {
+                Button(
+                    onClick = onHideGenerationDialog,
+                    colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+                ) {
+                    Text("Latar Belakang")
+                }
+            },
+            dismissButton = {
                 OutlinedButton(onClick = onPauseGeneration) {
                     Icon(Icons.Default.Pause, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
@@ -295,6 +336,48 @@ fun HomeScreen(
                 }
             }
         )
+    }
+}
+
+/** Panel ringkas saat pembuatan berjalan di latar belakang: progres, model aktif, tombol Lihat/Jeda. */
+@Composable
+private fun RunningPanel(
+    gen: GenState,
+    onShowDetail: () -> Unit,
+    onPause: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            "Sedang dibuat di latar belakang • ${gen.done}/${gen.total} soal",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = TextDark
+        )
+        Spacer(Modifier.height(8.dp))
+        LinearProgressIndicator(
+            progress = { if (gen.total > 0) gen.done.toFloat() / gen.total else 0f },
+            color = NavyPrimary,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (gen.model.isNotEmpty()) "${gen.provider} • ${gen.model}" else "Memilih model...",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = NavyPrimary
+        )
+        Text(gen.message, fontSize = 12.sp, color = TextMuted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = onShowDetail, modifier = Modifier.weight(1f)) {
+                Text("Lihat Detail", fontSize = 13.sp)
+            }
+            OutlinedButton(onClick = onPause, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Jeda", fontSize = 13.sp)
+            }
+        }
     }
 }
 

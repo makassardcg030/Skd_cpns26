@@ -8,20 +8,24 @@ import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
-class AiException(message: String) : Exception(message)
+/** [fatal] = masalah yang tidak akan hilang dengan mencoba lagi (API Key salah, tanpa internet). */
+class AiException(message: String, val fatal: Boolean = false) : Exception(message)
 
 data class AiResult(val text: String, val model: String)
 
 /**
  * Klien AI tunggal untuk Gemini / Groq / OpenRouter:
  * - model dipilih otomatis oleh [ModelResolver]
- * - 503/429/5xx: retry dengan exponential backoff + jitter (menghormati Retry-After / retryDelay)
+ * - 503/429/5xx: retry singkat dengan exponential backoff + jitter, lalu cepat pindah model
+ * - timeout permintaan: model dianggap lambat dan langsung dilewati (tidak diulang)
  * - 404 (model dihapus): model diblokir, lanjut ke model berikutnya
  * - 401/403: berhenti dengan pesan jelas
- * - bisa dibatalkan seketika (tombol Jeda)
+ * - aman dipakai paralel dan bisa dibatalkan seketika (tombol Jeda)
  */
 class AiClient(
     private val config: AppConfig,
@@ -35,8 +39,9 @@ class AiClient(
         data class Skip(val kind: Kind) : Attempt()
     }
 
-    private val thinkingRejected = HashSet<String>()
-    private val jsonModeRejected = HashSet<String>()
+    // 0 = thinkingBudget 0, 1 = thinkingLevel minimal, 2 = tanpa pengaturan thinking
+    private val thinkingMode = ConcurrentHashMap<String, Int>()
+    private val jsonModeRejected = ConcurrentHashMap.newKeySet<String>()
 
     suspend fun generate(
         provider: AiProvider,
@@ -44,11 +49,13 @@ class AiClient(
         system: String,
         prompt: String,
         maxTokens: Int,
+        excludeModel: String? = null,
+        onModel: (String) -> Unit = {},
         onStatus: (String) -> Unit
     ): AiResult {
         val key = apiKey.trim()
         if (key.isEmpty()) {
-            throw AiException("API Key ${provider.displayName} belum diisi. Ketuk ikon kunci untuk mengaturnya.")
+            throw AiException("API Key ${provider.displayName} belum diisi. Ketuk ikon kunci untuk mengaturnya.", true)
         }
 
         var sawBusy = false
@@ -56,20 +63,27 @@ class AiClient(
         var sawGone = false
 
         for (round in 0 until 2) {
-            val candidates = resolver.candidates(provider, key, forceRefresh = round > 0)
+            val all = resolver.candidates(provider, key, forceRefresh = round > 0)
+            // Untuk verifikasi: utamakan model BERBEDA dari pembuat soal (lebih independen).
+            val candidates = if (excludeModel != null) {
+                all.filter { it != excludeModel } + all.filter { it == excludeModel }
+            } else {
+                all
+            }
             if (candidates.isEmpty()) {
                 sawGone = true
                 continue
             }
             for (model in candidates) {
                 currentCoroutineContext().ensureActive()
-                onStatus("${provider.displayName}: memakai $model")
+                onModel(model)
+                onStatus("Memakai $model")
                 when (val r = tryModel(provider, key, model, system, prompt, maxTokens, onStatus)) {
                     is Attempt.Ok -> {
                         resolver.markGood(provider, model)
                         return AiResult(r.text, model)
                     }
-                    is Attempt.Fatal -> throw AiException(r.message)
+                    is Attempt.Fatal -> throw AiException(r.message, true)
                     is Attempt.Skip -> when (r.kind) {
                         Kind.BUSY -> sawBusy = true
                         Kind.QUOTA -> sawQuota = true
@@ -83,7 +97,7 @@ class AiClient(
         val name = provider.displayName
         throw AiException(
             when {
-                sawBusy -> "Server $name sedang sibuk (permintaan tinggi). Progres sudah tersimpan, tekan Lanjutkan beberapa menit lagi."
+                sawBusy -> "Server $name sedang sibuk atau lambat. Progres sudah tersimpan, tekan Lanjutkan beberapa menit lagi."
                 sawQuota -> "Kuota $name habis untuk saat ini. Progres tersimpan; coba lagi nanti atau ganti penyedia AI lewat ikon kunci."
                 sawGone -> "Tidak ada model $name yang tersedia untuk API Key ini. Coba ganti penyedia AI lewat ikon kunci."
                 else -> "Gagal menghubungi $name. Periksa koneksi internet lalu coba lagi."
@@ -101,20 +115,30 @@ class AiClient(
         onStatus: (String) -> Unit
     ): Attempt {
         var attempt = 0
-        var useThinkingCfg = provider == AiProvider.GEMINI && config.disableGeminiThinking && model !in thinkingRejected
         var useJsonMode = provider != AiProvider.GEMINI && model !in jsonModeRejected
 
         while (attempt < config.maxRetriesPerModel) {
             currentCoroutineContext().ensureActive()
 
+            val mode = if (provider == AiProvider.GEMINI && config.disableGeminiThinking) {
+                thinkingMode[model] ?: 0
+            } else {
+                2
+            }
+
             val res: HttpResult? = try {
-                send(provider, key, model, system, prompt, maxTokens, useThinkingCfg, useJsonMode)
+                send(provider, key, model, system, prompt, maxTokens, mode, useJsonMode)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: UnknownHostException) {
                 return Attempt.Fatal("Tidak ada koneksi internet. Progres tersimpan, sambungkan internet lalu tekan Lanjutkan.")
+            } catch (e: SocketTimeoutException) {
+                // Model terlalu lambat: jangan diulang, langsung pindah model.
+                resolver.markBusy(provider, model)
+                onStatus("$model terlalu lambat (>${config.requestTimeoutSec} dtk), pindah model...")
+                return Attempt.Skip(Kind.BUSY)
             } catch (e: IOException) {
-                null // timeout / koneksi putus: perlakukan sebagai gangguan sementara
+                null // koneksi putus: perlakukan sebagai gangguan sementara
             }
 
             if (res == null) {
@@ -137,9 +161,8 @@ class AiClient(
 
             when (code) {
                 400 -> {
-                    if (provider == AiProvider.GEMINI && useThinkingCfg && low.contains("thinking")) {
-                        useThinkingCfg = false
-                        thinkingRejected.add(model)
+                    if (provider == AiProvider.GEMINI && mode < 2 && low.contains("thinking")) {
+                        thinkingMode[model] = mode + 1
                         continue
                     }
                     if (provider != AiProvider.GEMINI && useJsonMode &&
@@ -168,16 +191,16 @@ class AiClient(
                     return Attempt.Skip(Kind.GONE)
                 }
                 429 -> {
-                    if (low.contains("perday") || low.contains("per day") || low.contains("daily")) {
+                    if (low.contains("perday") || low.contains("per day") || low.contains("per-day") || low.contains("daily")) {
                         resolver.markBusy(provider, model)
                         return Attempt.Skip(Kind.QUOTA)
                     }
                     attempt++
-                    backoff(attempt, res.retryAfterSec, body, onStatus, "Batas permintaan tercapai")
+                    backoff(attempt, res.retryAfterSec, body, onStatus, "Batas permintaan ($model)")
                 }
                 408, 500, 502, 503, 504 -> {
                     attempt++
-                    backoff(attempt, res.retryAfterSec, body, onStatus, "Server sibuk ($code)")
+                    backoff(attempt, res.retryAfterSec, body, onStatus, "Server sibuk $code ($model)")
                 }
                 else -> {
                     resolver.markBusy(provider, model)
@@ -201,8 +224,8 @@ class AiClient(
         var waitMs = config.backoffBaseMs * (1L shl (attempt - 1)) + Random.nextLong(0, 500)
         val hintedSec = retryAfterSec ?: body?.let { parseRetryDelaySec(it) }
         if (hintedSec != null) waitMs = maxOf(waitMs, hintedSec * 1000L)
-        waitMs = waitMs.coerceAtMost(60_000L)
-        onStatus("$reason. Mencoba lagi dalam ${(waitMs + 999) / 1000} dtk (percobaan $attempt/${config.maxRetriesPerModel})...")
+        waitMs = waitMs.coerceAtMost(config.maxBackoffMs)
+        onStatus("$reason. Coba lagi dalam ${(waitMs + 999) / 1000} dtk...")
         delay(waitMs)
     }
 
@@ -220,10 +243,11 @@ class AiClient(
         system: String,
         prompt: String,
         maxTokens: Int,
-        thinkingCfg: Boolean,
+        thinkingMode: Int,
         jsonMode: Boolean
     ): HttpResult {
         val pc = config.providers.getValue(provider.id)
+        val timeoutMs = config.requestTimeoutSec * 1000
         return if (provider == AiProvider.GEMINI) {
             val body = JSONObject().apply {
                 put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
@@ -238,14 +262,18 @@ class AiClient(
                     put("temperature", config.temperature)
                     put("maxOutputTokens", maxTokens)
                     put("responseMimeType", "application/json")
-                    if (thinkingCfg) put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                    when (thinkingMode) {
+                        0 -> put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                        1 -> put("thinkingConfig", JSONObject().put("thinkingLevel", "minimal"))
+                    }
                 })
             }
             Http.request(
                 "POST",
                 "${pc.baseUrl}/models/$model:generateContent",
                 mapOf("x-goog-api-key" to key) + pc.headers,
-                body.toString()
+                body.toString(),
+                readTimeoutMs = timeoutMs
             )
         } else {
             val body = JSONObject().apply {
@@ -264,7 +292,8 @@ class AiClient(
                 "POST",
                 "${pc.baseUrl}/chat/completions",
                 mapOf("Authorization" to "Bearer $key") + pc.headers,
-                body.toString()
+                body.toString(),
+                readTimeoutMs = timeoutMs
             )
         }
     }

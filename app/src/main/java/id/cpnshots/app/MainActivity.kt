@@ -1,22 +1,22 @@
 package id.cpnshots.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
-import id.cpnshots.app.data.AiClient
-import id.cpnshots.app.data.AppConfig
+import androidx.core.content.ContextCompat
 import id.cpnshots.app.data.BatchRepository
-import id.cpnshots.app.data.ModelResolver
-import id.cpnshots.app.data.QuestionGenerator
-import id.cpnshots.app.data.Syllabus
 import id.cpnshots.app.model.BatchData
 import id.cpnshots.app.model.QuestionCategory
+import id.cpnshots.app.service.GenerationManager
+import id.cpnshots.app.service.GenerationService
 import id.cpnshots.app.ui.screens.*
 import id.cpnshots.app.ui.theme.CPNSHotsTheme
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 private enum class ScreenState {
     HOME, QUIZ, RESULT, REVIEW_WRONG
@@ -35,35 +35,41 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val repository = BatchRepository(applicationContext)
-        val config = AppConfig.load(applicationContext)
-        val syllabus = Syllabus.load(applicationContext)
-        val resolver = ModelResolver(
-            applicationContext.getSharedPreferences("cpns_hots_models", MODE_PRIVATE),
-            config
-        )
-        val generator = QuestionGenerator(AiClient(config, resolver), resolver, repository, syllabus, config)
-        val totalQuestions = QuestionCategory.entries.sumOf { it.targetCount }
 
         setContent {
             CPNSHotsTheme {
-                val scope = rememberCoroutineScope()
                 var batches by remember { mutableStateOf(repository.loadBatches()) }
                 var selectedProvider by remember { mutableStateOf(repository.getSelectedProvider()) }
                 var apiKey by remember { mutableStateOf(repository.getApiKey(selectedProvider)) }
                 var currentScreen by remember { mutableStateOf(ScreenState.HOME) }
                 var activeBatchNumber by remember { mutableIntStateOf(1) }
                 var progressMap by remember { mutableStateOf(repository.loadAllQuizProgress()) }
+                var verifyAnswers by remember { mutableStateOf(repository.getVerifyAnswers()) }
 
-                var isGenerating by remember { mutableStateOf(false) }
-                var generationProgress by remember { mutableStateOf("") }
-                var generationDone by remember { mutableIntStateOf(0) }
-                var generationError by remember { mutableStateOf<String?>(null) }
-                var generationJob by remember { mutableStateOf<Job?>(null) }
-                var draftDone by remember {
+                // Pembuatan soal berjalan di GenerationService (latar belakang); UI hanya mengamati statusnya.
+                val gen by GenerationManager.state.collectAsState()
+                var showGenerationDialog by remember { mutableStateOf(false) }
+                var storedDraftDone by remember {
                     mutableIntStateOf(
                         repository.loadDraft((batches.maxOfOrNull { it.batchNumber } ?: 0) + 1)?.questions?.size ?: 0
                     )
                 }
+
+                // Setiap proses pembuatan selesai/dijeda/gagal: muat ulang batch & draf dari penyimpanan.
+                LaunchedEffect(gen.finishedTick) {
+                    batches = repository.loadBatches()
+                    storedDraftDone =
+                        repository.loadDraft((batches.maxOfOrNull { it.batchNumber } ?: 0) + 1)?.questions?.size ?: 0
+                    showGenerationDialog = false
+                }
+
+                val startGeneration = {
+                    GenerationService.start(this@MainActivity)
+                    showGenerationDialog = true
+                }
+                val notificationPermission = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { _ -> startGeneration() } // tetap jalan walau izin ditolak
 
                 val activeBatch = batches.firstOrNull { it.batchNumber == activeBatchNumber } ?: batches.first()
 
@@ -74,13 +80,15 @@ class MainActivity : ComponentActivity() {
                             selectedProvider = selectedProvider,
                             apiKey = apiKey,
                             getKeyForProvider = { p -> repository.getApiKey(p) },
-                            isGenerating = isGenerating,
-                            generationProgress = generationProgress,
-                            generationDone = generationDone,
-                            generationTotal = totalQuestions,
-                            draftDone = draftDone,
+                            gen = gen,
+                            showGenerationDialog = showGenerationDialog,
+                            draftDone = if (gen.running) gen.done else storedDraftDone,
                             progressByBatch = progressMap,
-                            generationError = generationError,
+                            verifyAnswers = verifyAnswers,
+                            onVerifyAnswersChange = {
+                                verifyAnswers = it
+                                repository.saveVerifyAnswers(it)
+                            },
                             onStartBatch = { batch ->
                                 activeBatchNumber = batch.batchNumber
                                 currentScreen = ScreenState.QUIZ
@@ -90,48 +98,26 @@ class MainActivity : ComponentActivity() {
                                 currentScreen = ScreenState.RESULT
                             },
                             onGenerateNextBatch = {
-                                val nextNum = (batches.maxOfOrNull { it.batchNumber } ?: 0) + 1
-                                isGenerating = true
-                                generationDone = draftDone
-                                generationProgress = "Menghubungkan ke ${selectedProvider.displayName}..."
-                                generationJob = scope.launch {
-                                    try {
-                                        val newBatch = generator.generateBatch(
-                                            provider = selectedProvider,
-                                            apiKey = apiKey,
-                                            batchNumber = nextNum,
-                                            previousBatches = batches,
-                                            onProgress = { p ->
-                                                generationDone = p.done
-                                                draftDone = p.done
-                                                generationProgress = p.message
-                                            }
-                                        )
-                                        val updated = batches + newBatch
-                                        batches = updated
-                                        repository.saveBatches(updated)
-                                        draftDone = 0
-                                    } catch (e: CancellationException) {
-                                        // Dijeda pengguna: draf sudah tersimpan, bisa dilanjutkan.
-                                        throw e
-                                    } catch (e: Exception) {
-                                        generationError = e.message
-                                            ?: "Terjadi kesalahan saat menghubungi ${selectedProvider.displayName}."
-                                    } finally {
-                                        isGenerating = false
-                                        generationJob = null
-                                        draftDone = repository.loadDraft(nextNum)?.questions?.size ?: 0
-                                    }
+                                val needsPermission = Build.VERSION.SDK_INT >= 33 &&
+                                    ContextCompat.checkSelfPermission(
+                                        this@MainActivity, Manifest.permission.POST_NOTIFICATIONS
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                if (needsPermission) {
+                                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    startGeneration()
                                 }
                             },
-                            onPauseGeneration = { generationJob?.cancel() },
+                            onPauseGeneration = { GenerationManager.requestPause() },
+                            onShowGenerationDialog = { showGenerationDialog = true },
+                            onHideGenerationDialog = { showGenerationDialog = false },
                             onSaveProviderSettings = { newProvider, newKey ->
                                 selectedProvider = newProvider
                                 apiKey = newKey.trim()
                                 repository.saveSelectedProvider(newProvider)
                                 repository.saveApiKey(newProvider, apiKey)
                             },
-                            onDismissError = { generationError = null }
+                            onDismissError = { GenerationManager.clearError() }
                         )
                     }
 

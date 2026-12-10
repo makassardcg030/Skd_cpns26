@@ -1,31 +1,43 @@
 {
+  "sumber": [
+    "Kisi-kisi SKD CPNS 2026 (Kepmen PANRB 674/2026): https://finance.detik.com/cpns/d-8775516/simak-ini-bocoran-skd-cpns-2026",
+    "Materi SKD CPNS 2026: https://www.rctiplus.com/news/detail/gaya-hidup/5531175/ini-jumlah-soal--durasi--dan-materi-skd-cpns-2026",
+    "Kisi-kisi BKN (indikator): https://finance.detik.com/cpns/d-5667396/ssst-ini-kisi-kisi-lengkap-skd-cpns-2021-dari-bkn"
+  ],
   "TWK": {
-    "rule": "Studi kasus analitis berbasis kisi-kisi rekrutmencpns.id/materi. Tepat 1 opsi benar, 4 pengecoh yang masuk akal.",
+    "rule": "Studi kasus analitis, bukan hafalan. Tepat 1 opsi benar, 4 pengecoh yang masuk akal.",
     "subtopics": [
-      { "name": "Nasionalisme", "count": 6 },
-      { "name": "Integritas", "count": 6 },
-      { "name": "Bela Negara", "count": 6 },
-      { "name": "Empat Konsensus Kebangsaan (Pancasila, UUD 1945, NKRI, Bhinneka Tunggal Ika)", "count": 6 },
-      { "name": "Bahasa Indonesia (kalimat efektif, ejaan, evaluasi & refleksi teks)", "count": 6 }
+      { "name": "Nasionalisme", "count": 6, "ref": "memahami, menghayati, mengaktualisasikan nilai kebangsaan: cinta tanah air, kesadaran berbangsa dan bernegara, penghargaan terhadap keberagaman, komitmen menjaga persatuan" },
+      { "name": "Integritas", "count": 6, "ref": "kejujuran, tanggung jawab, konsistensi pikiran-perkataan-sikap-tindakan, keteguhan moral" },
+      { "name": "Bela Negara", "count": 6, "ref": "nilai dasar menjaga kedaulatan, keutuhan wilayah, keselamatan bangsa; kesetiaan pada Pancasila, kerelaan berkorban" },
+      { "name": "Empat Konsensus Kebangsaan", "count": 6, "ref": "memahami, menganalisis, menerapkan Pancasila, UUD 1945, NKRI, Bhinneka Tunggal Ika" },
+      { "name": "Bahasa Indonesia", "count": 6, "ref": "pengetahuan kebahasaan, berbahasa baik dan benar, memahami/mengevaluasi/merefleksikan informasi (kalimat efektif, ejaan, teks)" }
     ]
   },
   "TIU": {
-    "rule": "Penalaran tingkat tinggi; jawaban harus pasti dan dapat dihitung/ditalar. Tepat 1 opsi benar.",
+    "rule": "Penalaran tingkat tinggi; jawaban harus pasti dan dapat dihitung/ditalar (hindari soal ambigu). Tepat 1 opsi benar.",
     "subtopics": [
-      { "name": "Verbal (silogisme, penalaran induktif, penalaran analitis)", "count": 12 },
-      { "name": "Numerik (berhitung cepat, deret angka bertingkat/tabel, perbandingan kuantitatif, soal cerita)", "count": 14 },
-      { "name": "Figural berbasis teks (serial, analogi, matriks 3x3 dengan simbol Unicode ▲ ● ■ ◆ ★)", "count": 9 }
+      { "name": "Silogisme", "count": 4, "ref": "penalaran deduktif dari premis untuk menarik kesimpulan yang pasti benar" },
+      { "name": "Penalaran Induktif", "count": 4, "ref": "mengenali pola/tren dari informasi terpisah lalu merumuskan generalisasi" },
+      { "name": "Analitis", "count": 4, "ref": "mengurai informasi kompleks, menyusun/mengevaluasi keputusan berdasarkan syarat dan batasan" },
+      { "name": "Berhitung", "count": 3, "ref": "kemampuan hitung cepat sederhana" },
+      { "name": "Deret Angka", "count": 4, "ref": "pola hubungan antarangka, termasuk pola bertingkat atau tabel" },
+      { "name": "Perbandingan Kuantitatif", "count": 3, "ref": "menarik kesimpulan dari dua atau tiga data kuantitatif" },
+      { "name": "Soal Cerita", "count": 4, "ref": "analisis kuantitatif dari informasi berbentuk cerita" },
+      { "name": "Figural Serial", "count": 3, "ref": "pola hubungan pada deretan bentuk; tulis dengan simbol Unicode ▲ ● ■ ◆ ★ karena tanpa gambar" },
+      { "name": "Figural Analogi", "count": 3, "ref": "hubungan dua bentuk diterapkan pada situasi lain; tulis dengan simbol Unicode" },
+      { "name": "Figural Penalaran Matriks", "count": 3, "ref": "pola matriks 3x3 untuk menentukan isi yang hilang; tulis dalam teks dengan simbol Unicode" }
     ]
   },
   "TKP": {
-    "rule": "Dilema situasional dunia kerja ASN; kelima opsi masuk akal tetapi bernilai berbeda.",
+    "rule": "Dilema situasional dunia kerja ASN; kelima opsi masuk akal tetapi bernilai berbeda (skor 1-5).",
     "subtopics": [
-      { "name": "Pelayanan Publik", "count": 8 },
-      { "name": "Jejaring Kerja", "count": 7 },
-      { "name": "Sosial Budaya", "count": 7 },
-      { "name": "Adaptasi terhadap Perkembangan TIK", "count": 8 },
-      { "name": "Profesionalisme", "count": 8 },
-      { "name": "Anti Radikalisme", "count": 7 }
+      { "name": "Pelayanan Publik", "count": 8, "ref": "layanan terbaik kepada masyarakat: ramah, tanggap, perbaikan berkelanjutan" },
+      { "name": "Jejaring Kerja", "count": 7, "ref": "membangun dan memelihara kolaborasi, berbagi informasi, kerja sama internal dan eksternal" },
+      { "name": "Sosial Budaya", "count": 7, "ref": "hubungan sosial positif, menghargai keragaman agama, suku, budaya" },
+      { "name": "Adaptasi terhadap Perkembangan TIK", "count": 8, "ref": "menyesuaikan diri dan memanfaatkan teknologi informasi dan komunikasi secara bijak dan etis untuk kinerja" },
+      { "name": "Profesionalisme", "count": 8, "ref": "keahlian di bidang tugas, akuntabilitas, integritas, komitmen sesuai tuntutan jabatan" },
+      { "name": "Anti Radikalisme", "count": 7, "ref": "berpikir dan bertindak bijak, menolak kekerasan/pemaksaan kehendak, menerima perbedaan yang tidak bertentangan dengan ideologi bangsa" }
     ]
   }
 }

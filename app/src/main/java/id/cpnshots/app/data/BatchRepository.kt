@@ -35,6 +35,13 @@ class BatchRepository(private val context: Context) {
         prefs.edit().putString(keyName(provider), key.trim()).apply()
     }
 
+    /** Verifikasi jawaban TWK/TIU oleh AI kedua (lebih akurat, sedikit lebih lama & lebih banyak token). */
+    fun getVerifyAnswers(): Boolean = prefs.getBoolean("verify_answers", true)
+
+    fun saveVerifyAnswers(enabled: Boolean) {
+        prefs.edit().putBoolean("verify_answers", enabled).apply()
+    }
+
     private fun keyName(provider: AiProvider) = when (provider) {
         AiProvider.GEMINI -> "gemini_api_key"
         AiProvider.GROQ -> "groq_api_key"
@@ -61,9 +68,27 @@ class BatchRepository(private val context: Context) {
     }
 
     fun saveBatches(batches: List<BatchData>) {
-        val arr = JSONArray()
-        batches.forEach { arr.put(serializeBatch(it)) }
-        writeAtomic(storageFile, arr.toString())
+        synchronized(LOCK) {
+            val arr = JSONArray()
+            batches.forEach { arr.put(serializeBatch(it)) }
+            writeAtomic(storageFile, arr.toString())
+        }
+    }
+
+    /**
+     * Dipakai service latar belakang: memuat daftar TERBARU lalu menambahkan batch baru,
+     * sehingga skor ujian yang disimpan layar lain selama pembuatan tidak tertimpa.
+     */
+    fun appendBatch(batch: BatchData) {
+        synchronized(LOCK) {
+            val current = loadBatches()
+            if (current.any { it.batchNumber == batch.batchNumber }) return
+            saveBatches(current + batch)
+        }
+    }
+
+    companion object {
+        private val LOCK = Any()
     }
 
     // ---------- Draf pembuatan batch (bertahap) ----------

@@ -31,3 +31,15 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
 - **Hemat token**: prompt ringkas, format JSON berkunci pendek, pembahasan maksimal 2 kalimat, `maxOutputTokens` disesuaikan jumlah soal, dan hanya beberapa judul soal lama yang dikirim agar tidak duplikat. Kisi-kisi ada di `assets/syllabus.json`.
 - **Menu Pause ujian**: ikon jeda di bar atas (atau tombol Back) menghentikan waktu dan menyembunyikan soal. Jawaban, posisi soal, dan sisa waktu tersimpan, sehingga ujian bisa ditinggal, bahkan aplikasi ditutup, lalu dilanjutkan dari beranda. Ujian otomatis dijeda saat aplikasi masuk background.
 - **Jeda pembuatan soal**: dialog pembuatan batch punya tombol **Jeda** dengan progres `x / 110 soal`.
+
+## Pembaruan 2: Latar Belakang, Notifikasi, dan Lebih Cepat
+- **Berjalan di latar belakang**: pembuatan soal kini dijalankan oleh *foreground service* (`service/GenerationService.kt`). Di dialog progres tekan **Latar Belakang** untuk menutup jendela; proses tetap berjalan walau aplikasi ditutup atau layar mati. Pada Android 13+ aplikasi meminta izin notifikasi saat pertama kali.
+- **Progres di status bar/notifikasi**: ikon muncul di status bar, dan notifikasi menampilkan `Membuat Batch N • x/110 soal`, penyedia + **model yang sedang dipakai**, status terakhir, serta tombol **Jeda**. Hasil akhir (selesai/dijeda/gagal) muncul sebagai notifikasi.
+- **Lebih cepat**: potongan soal dibuat **paralel** (`parallel` per penyedia di `model_config.json`: Gemini 3, Groq 2, OpenRouter 2), ukuran potongan 8 soal, timeout permintaan 100 dtk (model lambat langsung dilewati, tidak diulang), retry hanya 2x dengan jeda maksimal 20 dtk, lalu pindah model. Potongan yang gagal tidak menghentikan potongan lain; kekurangannya diisi di putaran berikutnya (`maxRounds`).
+- **Thinking dimatikan bertingkat** untuk model Gemini (`thinkingBudget` 0, lalu `thinkingLevel` minimal, lalu tanpa pengaturan) agar tidak membuang waktu dan token.
+
+## Pembaruan 3: Acuan Kisi-kisi Resmi dan Verifikasi Jawaban
+- **Acuan materi resmi**: `assets/syllabus.json` kini memuat indikator SKD CPNS 2026 (Kepmen PANRB 674/2026: 110 soal, TWK 30, TIU 35, TKP 45) beserta uraian singkat per submateri dan daftar sumbernya. Uraian submateri yang dipakai potongan itu disisipkan ke prompt (hanya yang relevan, supaya hemat token). Catatan: halaman rekrutmencpns.id tidak dapat dibuka dari lingkungan pengembangan, sehingga acuan diambil dari kisi-kisi BKN yang dimuat media (lihat daftar `sumber` di berkas).
+- **Verifikasi jawaban (opsional, bawaan aktif)**: untuk TWK dan TIU, AI kedua (diutamakan model berbeda dari pembuat soal) menjawab soal tanpa melihat kunci. Soal yang jawabannya tidak cocok dibuang dan dibuat ulang pada putaran berikutnya (`maxRounds`). TKP tidak diverifikasi karena berskala 1-5. Jika verifikasi gagal/format tidak terbaca, soal dipertahankan agar proses tidak macet. Saklar ada di dialog pengaturan (ikon kunci). Batch yang terverifikasi ditandai pada `createdBy`.
+- Keterbatasan: verifikasi mengurangi kunci jawaban yang salah, tetapi tidak menjamin 100% benar karena penjawab juga AI.
+

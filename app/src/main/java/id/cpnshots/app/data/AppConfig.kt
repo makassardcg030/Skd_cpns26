@@ -14,13 +14,17 @@ data class ProviderConfig(
     val deprioritize: List<String>,
     val maxCandidates: Int,
     val seedModels: List<String>,
-    val headers: Map<String, String>
+    val headers: Map<String, String>,
+    val parallel: Int
 )
 
 data class AppConfig(
     val chunkSize: Int,
     val avoidCount: Int,
-    val interRequestDelayMs: Long,
+    val staggerMs: Long,
+    val requestTimeoutSec: Int,
+    val maxBackoffMs: Long,
+    val maxRounds: Int,
     val temperature: Double,
     val tokensPerQuestion: Int,
     val maxOutputTokens: Int,
@@ -63,13 +67,17 @@ data class AppConfig(
                     deprioritize = p.optJSONArray("deprioritize").toStringList(),
                     maxCandidates = p.optInt("maxCandidates", 5),
                     seedModels = p.optJSONArray("seedModels").toStringList(),
-                    headers = headers
+                    headers = headers,
+                    parallel = p.optInt("parallel", 2).coerceIn(1, 6)
                 )
             }
             return AppConfig(
                 chunkSize = root.optInt("chunkSize", 10).coerceIn(3, 20),
                 avoidCount = root.optInt("avoidCount", 8),
-                interRequestDelayMs = root.optLong("interRequestDelayMs", 1500L),
+                staggerMs = root.optLong("staggerMs", 400L),
+                requestTimeoutSec = root.optInt("requestTimeoutSec", 100).coerceAtLeast(20),
+                maxBackoffMs = root.optLong("maxBackoffMs", 20_000L),
+                maxRounds = root.optInt("maxRounds", 4).coerceAtLeast(1),
                 temperature = root.optDouble("temperature", 0.9),
                 tokensPerQuestion = root.optInt("tokensPerQuestion", 600),
                 maxOutputTokens = root.optInt("maxOutputTokens", 8192),
@@ -90,7 +98,7 @@ private fun JSONArray?.toStringList(): List<String> {
     return (0 until arr.length()).map { arr.getString(it) }
 }
 
-data class SubtopicQuota(val name: String, val count: Int)
+data class SubtopicQuota(val name: String, val count: Int, val ref: String = "")
 
 /** Kisi-kisi soal (assets/syllabus.json): submateri + jumlah per kategori. */
 class Syllabus(
@@ -106,6 +114,13 @@ class Syllabus(
     }
 
     fun rule(category: QuestionCategory): String = rules[category].orEmpty()
+
+    private val refByName: Map<String, String> =
+        subtopics.values.flatten().filter { it.ref.isNotBlank() }.associate { it.name to it.ref }
+
+    /** Acuan resmi ringkas untuk submateri yang dipakai potongan ini ("Nama = uraian; ..."). */
+    fun refsFor(names: Collection<String>): String =
+        names.mapNotNull { n -> refByName[n]?.let { "$n = $it" } }.joinToString("; ")
 
     companion object {
         fun load(context: Context): Syllabus {
@@ -124,7 +139,7 @@ class Syllabus(
                 if (arr != null) {
                     subs[cat] = (0 until arr.length()).map {
                         val o = arr.getJSONObject(it)
-                        SubtopicQuota(o.getString("name"), o.getInt("count"))
+                        SubtopicQuota(o.getString("name"), o.getInt("count"), o.optString("ref", ""))
                     }
                 }
             }

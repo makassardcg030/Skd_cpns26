@@ -1,7 +1,8 @@
 {
-  "chunkSize": 10,
+  "chunkSize": 8,
   "avoidCount": 8,
-  "interRequestDelayMs": 1500,
+  "staggerMs": 400,
+  "requestTimeoutSec": 100,
   "temperature": 0.9,
   "tokensPerQuestion": 600,
   "maxOutputTokens": 8192,
@@ -9,38 +10,114 @@
   "modelCacheHours": 12,
   "goneCooldownHours": 24,
   "busyCooldownMinutes": 5,
-  "maxRetriesPerModel": 3,
-  "backoffBaseMs": 2000,
+  "maxRetriesPerModel": 2,
+  "backoffBaseMs": 1500,
+  "maxBackoffMs": 20000,
+  "maxRounds": 6,
   "providers": {
     "gemini": {
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
-      "preferOrder": ["flash-lite", "flash"],
-      "exclude": ["image", "tts", "audio", "live", "embedding", "aqa", "vision", "robotics", "computer", "customtools", "learnlm", "imagen", "veo"],
-      "deprioritize": ["preview", "exp", "thinking"],
+      "preferOrder": [
+        "flash-lite",
+        "flash"
+      ],
+      "exclude": [
+        "image",
+        "tts",
+        "audio",
+        "live",
+        "embedding",
+        "aqa",
+        "vision",
+        "robotics",
+        "computer",
+        "customtools",
+        "learnlm",
+        "imagen",
+        "veo"
+      ],
+      "deprioritize": [
+        "preview",
+        "exp",
+        "thinking"
+      ],
       "maxCandidates": 6,
-      "seedModels": ["gemini-flash-lite-latest", "gemini-flash-latest"],
-      "headers": {}
+      "seedModels": [
+        "gemini-flash-lite-latest",
+        "gemini-flash-latest"
+      ],
+      "headers": {},
+      "parallel": 3
     },
     "groq": {
       "baseUrl": "https://api.groq.com/openai/v1",
-      "preferOrder": ["llama-3.3-70b", "70b", "120b", "versatile", "maverick", "scout", "qwen", "8b"],
-      "exclude": ["whisper", "guard", "tts", "playai", "orpheus", "compound", "safeguard", "distil"],
-      "deprioritize": ["preview"],
+      "preferOrder": [
+        "llama-3.3-70b",
+        "70b",
+        "120b",
+        "versatile",
+        "maverick",
+        "scout",
+        "qwen",
+        "8b"
+      ],
+      "exclude": [
+        "whisper",
+        "guard",
+        "tts",
+        "playai",
+        "orpheus",
+        "compound",
+        "safeguard",
+        "distil"
+      ],
+      "deprioritize": [
+        "preview"
+      ],
       "maxCandidates": 5,
-      "seedModels": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
-      "headers": {}
+      "seedModels": [
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant"
+      ],
+      "headers": {},
+      "parallel": 2
     },
     "openrouter": {
       "baseUrl": "https://openrouter.ai/api/v1",
-      "preferOrder": ["llama-3.3-70b", "gpt-oss", "qwen3", "qwen", "deepseek", "gemma", "mistral", "llama"],
-      "exclude": ["vision", "image", "embed", "moderation", "guard", "audio", "coder", "lyria", "tts"],
-      "deprioritize": ["preview", "exp"],
+      "preferOrder": [
+        "llama-3.3-70b",
+        "gpt-oss",
+        "qwen3",
+        "qwen",
+        "deepseek",
+        "gemma",
+        "mistral",
+        "llama"
+      ],
+      "exclude": [
+        "vision",
+        "image",
+        "embed",
+        "moderation",
+        "guard",
+        "audio",
+        "coder",
+        "lyria",
+        "tts"
+      ],
+      "deprioritize": [
+        "preview",
+        "exp"
+      ],
       "maxCandidates": 8,
-      "seedModels": ["openrouter/free"],
+      "seedModels": [
+        "openrouter/free"
+      ],
       "headers": {
         "HTTP-Referer": "https://rekrutmencpns.id",
         "X-Title": "CAT SKD CPNS HOTS"
-      }
+      },
+      "parallel": 2
     }
   }
 }
