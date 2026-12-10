@@ -13,7 +13,7 @@
   "maxRetriesPerModel": 2,
   "backoffBaseMs": 1500,
   "maxBackoffMs": 20000,
-  "maxRounds": 4,
+  "maxRounds": 6,
   "providers": {
     "gemini": {
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",

@@ -33,6 +33,8 @@ fun HomeScreen(
     showGenerationDialog: Boolean,
     draftDone: Int,
     progressByBatch: Map<Int, QuizProgress>,
+    verifyAnswers: Boolean,
+    onVerifyAnswersChange: (Boolean) -> Unit,
     onStartBatch: (BatchData) -> Unit,
     onViewResult: (BatchData) -> Unit,
     onGenerateNextBatch: () -> Unit,
@@ -237,6 +239,21 @@ fun HomeScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Verifikasi jawaban (AI kedua)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextDark)
+                            Text(
+                                "AI kedua menjawab soal TWK/TIU tanpa melihat kunci; yang tidak cocok dibuang dan dibuat ulang. Lebih akurat, tapi sedikit lebih lama dan boros token.",
+                                fontSize = 11.sp,
+                                color = TextMuted
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(checked = verifyAnswers, onCheckedChange = onVerifyAnswersChange)
+                    }
                 }
             },
             confirmButton = {

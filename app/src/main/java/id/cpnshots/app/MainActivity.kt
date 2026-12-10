@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
                 var currentScreen by remember { mutableStateOf(ScreenState.HOME) }
                 var activeBatchNumber by remember { mutableIntStateOf(1) }
                 var progressMap by remember { mutableStateOf(repository.loadAllQuizProgress()) }
+                var verifyAnswers by remember { mutableStateOf(repository.getVerifyAnswers()) }
 
                 // Pembuatan soal berjalan di GenerationService (latar belakang); UI hanya mengamati statusnya.
                 val gen by GenerationManager.state.collectAsState()
@@ -83,6 +84,11 @@ class MainActivity : ComponentActivity() {
                             showGenerationDialog = showGenerationDialog,
                             draftDone = if (gen.running) gen.done else storedDraftDone,
                             progressByBatch = progressMap,
+                            verifyAnswers = verifyAnswers,
+                            onVerifyAnswersChange = {
+                                verifyAnswers = it
+                                repository.saveVerifyAnswers(it)
+                            },
                             onStartBatch = { batch ->
                                 activeBatchNumber = batch.batchNumber
                                 currentScreen = ScreenState.QUIZ

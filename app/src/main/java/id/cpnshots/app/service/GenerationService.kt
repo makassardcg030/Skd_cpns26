@@ -90,6 +90,7 @@ class GenerationService : Service() {
                     apiKey = apiKey,
                     batchNumber = batchNumber,
                     previousBatches = batches,
+                    verifyAnswers = repository.getVerifyAnswers(),
                     onProgress = { p -> onProgress(batchNumber, provider.displayName, p) }
                 )
                 repository.appendBatch(newBatch)

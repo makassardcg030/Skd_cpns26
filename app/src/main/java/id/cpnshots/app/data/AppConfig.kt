@@ -98,7 +98,7 @@ private fun JSONArray?.toStringList(): List<String> {
     return (0 until arr.length()).map { arr.getString(it) }
 }
 
-data class SubtopicQuota(val name: String, val count: Int)
+data class SubtopicQuota(val name: String, val count: Int, val ref: String = "")
 
 /** Kisi-kisi soal (assets/syllabus.json): submateri + jumlah per kategori. */
 class Syllabus(
@@ -114,6 +114,13 @@ class Syllabus(
     }
 
     fun rule(category: QuestionCategory): String = rules[category].orEmpty()
+
+    private val refByName: Map<String, String> =
+        subtopics.values.flatten().filter { it.ref.isNotBlank() }.associate { it.name to it.ref }
+
+    /** Acuan resmi ringkas untuk submateri yang dipakai potongan ini ("Nama = uraian; ..."). */
+    fun refsFor(names: Collection<String>): String =
+        names.mapNotNull { n -> refByName[n]?.let { "$n = $it" } }.joinToString("; ")
 
     companion object {
         fun load(context: Context): Syllabus {
@@ -132,7 +139,7 @@ class Syllabus(
                 if (arr != null) {
                     subs[cat] = (0 until arr.length()).map {
                         val o = arr.getJSONObject(it)
-                        SubtopicQuota(o.getString("name"), o.getInt("count"))
+                        SubtopicQuota(o.getString("name"), o.getInt("count"), o.optString("ref", ""))
                     }
                 }
             }

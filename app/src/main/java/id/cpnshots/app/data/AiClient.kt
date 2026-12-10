@@ -49,6 +49,7 @@ class AiClient(
         system: String,
         prompt: String,
         maxTokens: Int,
+        excludeModel: String? = null,
         onModel: (String) -> Unit = {},
         onStatus: (String) -> Unit
     ): AiResult {
@@ -62,7 +63,13 @@ class AiClient(
         var sawGone = false
 
         for (round in 0 until 2) {
-            val candidates = resolver.candidates(provider, key, forceRefresh = round > 0)
+            val all = resolver.candidates(provider, key, forceRefresh = round > 0)
+            // Untuk verifikasi: utamakan model BERBEDA dari pembuat soal (lebih independen).
+            val candidates = if (excludeModel != null) {
+                all.filter { it != excludeModel } + all.filter { it == excludeModel }
+            } else {
+                all
+            }
             if (candidates.isEmpty()) {
                 sawGone = true
                 continue

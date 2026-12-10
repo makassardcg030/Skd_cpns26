@@ -35,6 +35,13 @@ class BatchRepository(private val context: Context) {
         prefs.edit().putString(keyName(provider), key.trim()).apply()
     }
 
+    /** Verifikasi jawaban TWK/TIU oleh AI kedua (lebih akurat, sedikit lebih lama & lebih banyak token). */
+    fun getVerifyAnswers(): Boolean = prefs.getBoolean("verify_answers", true)
+
+    fun saveVerifyAnswers(enabled: Boolean) {
+        prefs.edit().putBoolean("verify_answers", enabled).apply()
+    }
+
     private fun keyName(provider: AiProvider) = when (provider) {
         AiProvider.GEMINI -> "gemini_api_key"
         AiProvider.GROQ -> "groq_api_key"

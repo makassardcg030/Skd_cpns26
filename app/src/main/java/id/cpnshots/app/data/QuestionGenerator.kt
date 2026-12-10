@@ -43,11 +43,14 @@ class QuestionGenerator(
 
     private data class Chunk(val cat: QuestionCategory, val start: Int, val n: Int)
 
+    private val verifier = AnswerVerifier(client)
+
     suspend fun generateBatch(
         provider: AiProvider,
         apiKey: String,
         batchNumber: Int,
         previousBatches: List<BatchData>,
+        verifyAnswers: Boolean,
         onProgress: (GenProgress) -> Unit
     ): BatchData {
         resolver.beginSession()
@@ -71,6 +74,8 @@ class QuestionGenerator(
         var currentModel = ""
         var lastModel = ""
         var lastError: AiException? = null
+        var verifiedTotal = 0
+        var droppedTotal = 0
 
         fun report(msg: String) = onProgress(GenProgress(done(), total, msg, currentModel))
 
@@ -124,7 +129,21 @@ class QuestionGenerator(
                     lastError = AiException("Model mengembalikan soal ${cat.code} yang tidak valid.")
                     return
                 }
-                list.addAll(fresh)
+
+                // Verifikasi kunci jawaban (TWK/TIU saja; TKP berskala 1-5 dan bersifat penilaian).
+                var accepted = fresh
+                if (verifyAnswers && cat != QuestionCategory.TKP) {
+                    report("${cat.code}: memverifikasi ${fresh.size} jawaban dengan AI kedua...")
+                    val v = verifier.verify(provider, apiKey, fresh, result.model) { msg -> report("${cat.code}: $msg") }
+                    accepted = v.kept
+                    verifiedTotal += v.verified
+                    droppedTotal += v.dropped
+                    if (v.dropped > 0) {
+                        report("${cat.code}: ${v.dropped} soal dibuang (jawaban tidak cocok), akan dibuat ulang")
+                    }
+                    if (accepted.isEmpty()) return
+                }
+                list.addAll(accepted)
                 saveMutex.withLock {
                     val snapshot = DraftBatch(batchNumber, collected.values.flatten())
                     withContext(Dispatchers.IO) { repository.saveDraft(snapshot) }
@@ -140,6 +159,7 @@ class QuestionGenerator(
             val chunks = buildChunks()
             if (chunks.isEmpty()) break
             val before = done()
+            val droppedBefore = droppedTotal
 
             coroutineScope {
                 chunks.mapIndexed { idx, chunk ->
@@ -151,7 +171,8 @@ class QuestionGenerator(
                 }.awaitAll()
             }
 
-            if (done() == before) {
+            // Soal yang dibuang verifikasi tetap dihitung sebagai kemajuan (akan dibuat ulang di putaran berikut).
+            if (done() == before && droppedTotal == droppedBefore) {
                 throw lastError ?: AiException("Tidak ada soal baru yang berhasil dibuat. Progres tersimpan, coba Lanjutkan lagi.")
             }
         }
@@ -169,11 +190,12 @@ class QuestionGenerator(
         }
 
         val creator = if (lastModel.isNotEmpty()) "${provider.displayName} • $lastModel" else provider.displayName
+        val verifyNote = if (verifyAnswers && verifiedTotal > 0) " • $verifiedTotal soal TWK/TIU terverifikasi" else ""
         val batch = BatchData(
             batchNumber = batchNumber,
             title = "Batch $batchNumber — Tryout SKD HOTS Online",
             sourceRef = "https://rekrutmencpns.id/materi#materi",
-            createdBy = "$creator (Online Generator)",
+            createdBy = "$creator (Online Generator)$verifyNote",
             questions = questions
         )
         withContext(Dispatchers.IO) { repository.clearDraft() }
@@ -198,6 +220,8 @@ class QuestionGenerator(
         sb.append("Submateri:jumlah -> ")
         sb.append(quotas.entries.joinToString("; ") { "${it.key}:${it.value}" })
         sb.append("\n")
+        val refs = syllabus.refsFor(quotas.keys)
+        if (refs.isNotEmpty()) sb.append("Acuan kisi-kisi resmi SKD 2026 (patuhi cakupannya): ").append(refs).append("\n")
         val rule = syllabus.rule(cat)
         if (rule.isNotEmpty()) sb.append(rule).append("\n")
         if (avoid.isNotEmpty()) sb.append("Jangan mirip: ").append(avoid.joinToString(" | ")).append("\n")
