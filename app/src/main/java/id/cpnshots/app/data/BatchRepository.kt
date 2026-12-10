@@ -61,9 +61,27 @@ class BatchRepository(private val context: Context) {
     }
 
     fun saveBatches(batches: List<BatchData>) {
-        val arr = JSONArray()
-        batches.forEach { arr.put(serializeBatch(it)) }
-        writeAtomic(storageFile, arr.toString())
+        synchronized(LOCK) {
+            val arr = JSONArray()
+            batches.forEach { arr.put(serializeBatch(it)) }
+            writeAtomic(storageFile, arr.toString())
+        }
+    }
+
+    /**
+     * Dipakai service latar belakang: memuat daftar TERBARU lalu menambahkan batch baru,
+     * sehingga skor ujian yang disimpan layar lain selama pembuatan tidak tertimpa.
+     */
+    fun appendBatch(batch: BatchData) {
+        synchronized(LOCK) {
+            val current = loadBatches()
+            if (current.any { it.batchNumber == batch.batchNumber }) return
+            saveBatches(current + batch)
+        }
+    }
+
+    companion object {
+        private val LOCK = Any()
     }
 
     // ---------- Draf pembuatan batch (bertahap) ----------

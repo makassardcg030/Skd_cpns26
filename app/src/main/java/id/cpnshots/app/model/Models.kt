@@ -65,7 +65,7 @@ data class QuizProgress(
     val savedAt: Long
 )
 
-data class GenProgress(val done: Int, val total: Int, val message: String)
+data class GenProgress(val done: Int, val total: Int, val message: String, val model: String = "")
 
 data class BatchData(
     val batchNumber: Int,

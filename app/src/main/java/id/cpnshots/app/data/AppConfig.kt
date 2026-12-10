@@ -14,13 +14,17 @@ data class ProviderConfig(
     val deprioritize: List<String>,
     val maxCandidates: Int,
     val seedModels: List<String>,
-    val headers: Map<String, String>
+    val headers: Map<String, String>,
+    val parallel: Int
 )
 
 data class AppConfig(
     val chunkSize: Int,
     val avoidCount: Int,
-    val interRequestDelayMs: Long,
+    val staggerMs: Long,
+    val requestTimeoutSec: Int,
+    val maxBackoffMs: Long,
+    val maxRounds: Int,
     val temperature: Double,
     val tokensPerQuestion: Int,
     val maxOutputTokens: Int,
@@ -63,13 +67,17 @@ data class AppConfig(
                     deprioritize = p.optJSONArray("deprioritize").toStringList(),
                     maxCandidates = p.optInt("maxCandidates", 5),
                     seedModels = p.optJSONArray("seedModels").toStringList(),
-                    headers = headers
+                    headers = headers,
+                    parallel = p.optInt("parallel", 2).coerceIn(1, 6)
                 )
             }
             return AppConfig(
                 chunkSize = root.optInt("chunkSize", 10).coerceIn(3, 20),
                 avoidCount = root.optInt("avoidCount", 8),
-                interRequestDelayMs = root.optLong("interRequestDelayMs", 1500L),
+                staggerMs = root.optLong("staggerMs", 400L),
+                requestTimeoutSec = root.optInt("requestTimeoutSec", 100).coerceAtLeast(20),
+                maxBackoffMs = root.optLong("maxBackoffMs", 20_000L),
+                maxRounds = root.optInt("maxRounds", 4).coerceAtLeast(1),
                 temperature = root.optDouble("temperature", 0.9),
                 tokensPerQuestion = root.optInt("tokensPerQuestion", 600),
                 maxOutputTokens = root.optInt("maxOutputTokens", 8192),

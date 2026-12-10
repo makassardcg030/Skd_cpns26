@@ -31,3 +31,10 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
 - **Hemat token**: prompt ringkas, format JSON berkunci pendek, pembahasan maksimal 2 kalimat, `maxOutputTokens` disesuaikan jumlah soal, dan hanya beberapa judul soal lama yang dikirim agar tidak duplikat. Kisi-kisi ada di `assets/syllabus.json`.
 - **Menu Pause ujian**: ikon jeda di bar atas (atau tombol Back) menghentikan waktu dan menyembunyikan soal. Jawaban, posisi soal, dan sisa waktu tersimpan, sehingga ujian bisa ditinggal, bahkan aplikasi ditutup, lalu dilanjutkan dari beranda. Ujian otomatis dijeda saat aplikasi masuk background.
 - **Jeda pembuatan soal**: dialog pembuatan batch punya tombol **Jeda** dengan progres `x / 110 soal`.
+
+## Pembaruan 2: Latar Belakang, Notifikasi, dan Lebih Cepat
+- **Berjalan di latar belakang**: pembuatan soal kini dijalankan oleh *foreground service* (`service/GenerationService.kt`). Di dialog progres tekan **Latar Belakang** untuk menutup jendela; proses tetap berjalan walau aplikasi ditutup atau layar mati. Pada Android 13+ aplikasi meminta izin notifikasi saat pertama kali.
+- **Progres di status bar/notifikasi**: ikon muncul di status bar, dan notifikasi menampilkan `Membuat Batch N • x/110 soal`, penyedia + **model yang sedang dipakai**, status terakhir, serta tombol **Jeda**. Hasil akhir (selesai/dijeda/gagal) muncul sebagai notifikasi.
+- **Lebih cepat**: potongan soal dibuat **paralel** (`parallel` per penyedia di `model_config.json`: Gemini 3, Groq 2, OpenRouter 2), ukuran potongan 8 soal, timeout permintaan 100 dtk (model lambat langsung dilewati, tidak diulang), retry hanya 2x dengan jeda maksimal 20 dtk, lalu pindah model. Potongan yang gagal tidak menghentikan potongan lain; kekurangannya diisi di putaran berikutnya (`maxRounds`).
+- **Thinking dimatikan bertingkat** untuk model Gemini (`thinkingBudget` 0, lalu `thinkingLevel` minimal, lalu tanpa pengaturan) agar tidak membuang waktu dan token.
+
