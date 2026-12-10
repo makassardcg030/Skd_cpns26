@@ -1,0 +1,134 @@
+package id.cpnshots.app.data
+
+import android.content.Context
+import id.cpnshots.app.model.QuestionCategory
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Konfigurasi per penyedia AI. Semua nilai dibaca dari assets/model_config.json (tanpa hardcode di kode). */
+data class ProviderConfig(
+    val id: String,
+    val baseUrl: String,
+    val preferOrder: List<String>,
+    val exclude: List<String>,
+    val deprioritize: List<String>,
+    val maxCandidates: Int,
+    val seedModels: List<String>,
+    val headers: Map<String, String>
+)
+
+data class AppConfig(
+    val chunkSize: Int,
+    val avoidCount: Int,
+    val interRequestDelayMs: Long,
+    val temperature: Double,
+    val tokensPerQuestion: Int,
+    val maxOutputTokens: Int,
+    val disableGeminiThinking: Boolean,
+    val modelCacheHours: Long,
+    val goneCooldownHours: Long,
+    val busyCooldownMinutes: Long,
+    val maxRetriesPerModel: Int,
+    val backoffBaseMs: Long,
+    val providers: Map<String, ProviderConfig>
+) {
+    companion object {
+        fun load(context: Context): AppConfig {
+            val raw = context.assets.open("model_config.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return parse(raw)
+        }
+
+        fun parse(raw: String): AppConfig {
+            val root = JSONObject(raw)
+            val pObj = root.getJSONObject("providers")
+            val providers = mutableMapOf<String, ProviderConfig>()
+            val keys = pObj.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val p = pObj.getJSONObject(id)
+                val headersObj = p.optJSONObject("headers")
+                val headers = mutableMapOf<String, String>()
+                if (headersObj != null) {
+                    val hk = headersObj.keys()
+                    while (hk.hasNext()) {
+                        val k = hk.next()
+                        headers[k] = headersObj.getString(k)
+                    }
+                }
+                providers[id] = ProviderConfig(
+                    id = id,
+                    baseUrl = p.getString("baseUrl").trimEnd('/'),
+                    preferOrder = p.optJSONArray("preferOrder").toStringList(),
+                    exclude = p.optJSONArray("exclude").toStringList(),
+                    deprioritize = p.optJSONArray("deprioritize").toStringList(),
+                    maxCandidates = p.optInt("maxCandidates", 5),
+                    seedModels = p.optJSONArray("seedModels").toStringList(),
+                    headers = headers
+                )
+            }
+            return AppConfig(
+                chunkSize = root.optInt("chunkSize", 10).coerceIn(3, 20),
+                avoidCount = root.optInt("avoidCount", 8),
+                interRequestDelayMs = root.optLong("interRequestDelayMs", 1500L),
+                temperature = root.optDouble("temperature", 0.9),
+                tokensPerQuestion = root.optInt("tokensPerQuestion", 600),
+                maxOutputTokens = root.optInt("maxOutputTokens", 8192),
+                disableGeminiThinking = root.optBoolean("disableGeminiThinking", true),
+                modelCacheHours = root.optLong("modelCacheHours", 12L),
+                goneCooldownHours = root.optLong("goneCooldownHours", 24L),
+                busyCooldownMinutes = root.optLong("busyCooldownMinutes", 5L),
+                maxRetriesPerModel = root.optInt("maxRetriesPerModel", 3).coerceAtLeast(1),
+                backoffBaseMs = root.optLong("backoffBaseMs", 2000L),
+                providers = providers
+            )
+        }
+    }
+}
+
+private fun JSONArray?.toStringList(): List<String> {
+    val arr = this ?: return emptyList()
+    return (0 until arr.length()).map { arr.getString(it) }
+}
+
+data class SubtopicQuota(val name: String, val count: Int)
+
+/** Kisi-kisi soal (assets/syllabus.json): submateri + jumlah per kategori. */
+class Syllabus(
+    private val subtopics: Map<QuestionCategory, List<SubtopicQuota>>,
+    private val rules: Map<QuestionCategory, String>
+) {
+    /** Daftar datar submateri sepanjang targetCount kategori (mis. TWK = 30 entri). */
+    fun plan(category: QuestionCategory): List<String> {
+        val flat = subtopics[category].orEmpty().flatMap { q -> List(q.count) { q.name } }.toMutableList()
+        val fallback = flat.lastOrNull() ?: category.fullName
+        while (flat.size < category.targetCount) flat.add(fallback)
+        return flat.take(category.targetCount)
+    }
+
+    fun rule(category: QuestionCategory): String = rules[category].orEmpty()
+
+    companion object {
+        fun load(context: Context): Syllabus {
+            val raw = context.assets.open("syllabus.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return parse(raw)
+        }
+
+        fun parse(raw: String): Syllabus {
+            val root = JSONObject(raw)
+            val subs = mutableMapOf<QuestionCategory, List<SubtopicQuota>>()
+            val rules = mutableMapOf<QuestionCategory, String>()
+            for (cat in QuestionCategory.entries) {
+                val c = root.optJSONObject(cat.code) ?: continue
+                rules[cat] = c.optString("rule", "")
+                val arr = c.optJSONArray("subtopics")
+                if (arr != null) {
+                    subs[cat] = (0 until arr.length()).map {
+                        val o = arr.getJSONObject(it)
+                        SubtopicQuota(o.getString("name"), o.getInt("count"))
+                    }
+                }
+            }
+            return Syllabus(subs, rules)
+        }
+    }
+}

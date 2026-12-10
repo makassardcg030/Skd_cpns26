@@ -4,12 +4,18 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
+import id.cpnshots.app.data.AiClient
+import id.cpnshots.app.data.AppConfig
 import id.cpnshots.app.data.BatchRepository
-import id.cpnshots.app.data.GeminiQuestionGenerator
+import id.cpnshots.app.data.ModelResolver
+import id.cpnshots.app.data.QuestionGenerator
+import id.cpnshots.app.data.Syllabus
 import id.cpnshots.app.model.BatchData
 import id.cpnshots.app.model.QuestionCategory
 import id.cpnshots.app.ui.screens.*
 import id.cpnshots.app.ui.theme.CPNSHotsTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private enum class ScreenState {
@@ -17,10 +23,26 @@ private enum class ScreenState {
 }
 
 class MainActivity : ComponentActivity() {
+
+    // Naik setiap aplikasi masuk background; ujian yang sedang berjalan otomatis dijeda.
+    private var stopSignal by mutableIntStateOf(0)
+
+    override fun onStop() {
+        super.onStop()
+        stopSignal++
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val repository = BatchRepository(applicationContext)
-        val generator = GeminiQuestionGenerator()
+        val config = AppConfig.load(applicationContext)
+        val syllabus = Syllabus.load(applicationContext)
+        val resolver = ModelResolver(
+            applicationContext.getSharedPreferences("cpns_hots_models", MODE_PRIVATE),
+            config
+        )
+        val generator = QuestionGenerator(AiClient(config, resolver), resolver, repository, syllabus, config)
+        val totalQuestions = QuestionCategory.entries.sumOf { it.targetCount }
 
         setContent {
             CPNSHotsTheme {
@@ -30,10 +52,18 @@ class MainActivity : ComponentActivity() {
                 var apiKey by remember { mutableStateOf(repository.getApiKey(selectedProvider)) }
                 var currentScreen by remember { mutableStateOf(ScreenState.HOME) }
                 var activeBatchNumber by remember { mutableIntStateOf(1) }
+                var progressMap by remember { mutableStateOf(repository.loadAllQuizProgress()) }
 
                 var isGenerating by remember { mutableStateOf(false) }
                 var generationProgress by remember { mutableStateOf("") }
+                var generationDone by remember { mutableIntStateOf(0) }
                 var generationError by remember { mutableStateOf<String?>(null) }
+                var generationJob by remember { mutableStateOf<Job?>(null) }
+                var draftDone by remember {
+                    mutableIntStateOf(
+                        repository.loadDraft((batches.maxOfOrNull { it.batchNumber } ?: 0) + 1)?.questions?.size ?: 0
+                    )
+                }
 
                 val activeBatch = batches.firstOrNull { it.batchNumber == activeBatchNumber } ?: batches.first()
 
@@ -46,6 +76,10 @@ class MainActivity : ComponentActivity() {
                             getKeyForProvider = { p -> repository.getApiKey(p) },
                             isGenerating = isGenerating,
                             generationProgress = generationProgress,
+                            generationDone = generationDone,
+                            generationTotal = totalQuestions,
+                            draftDone = draftDone,
+                            progressByBatch = progressMap,
                             generationError = generationError,
                             onStartBatch = { batch ->
                                 activeBatchNumber = batch.batchNumber
@@ -58,25 +92,39 @@ class MainActivity : ComponentActivity() {
                             onGenerateNextBatch = {
                                 val nextNum = (batches.maxOfOrNull { it.batchNumber } ?: 0) + 1
                                 isGenerating = true
+                                generationDone = draftDone
                                 generationProgress = "Menghubungkan ke ${selectedProvider.displayName}..."
-                                scope.launch {
-                                    val result = generator.generateNewBatch(
-                                        provider = selectedProvider,
-                                        apiKey = apiKey,
-                                        nextBatchNumber = nextNum,
-                                        previousBatches = batches,
-                                        onProgress = { msg -> generationProgress = msg }
-                                    )
-                                    isGenerating = false
-                                    result.onSuccess { newBatch ->
+                                generationJob = scope.launch {
+                                    try {
+                                        val newBatch = generator.generateBatch(
+                                            provider = selectedProvider,
+                                            apiKey = apiKey,
+                                            batchNumber = nextNum,
+                                            previousBatches = batches,
+                                            onProgress = { p ->
+                                                generationDone = p.done
+                                                draftDone = p.done
+                                                generationProgress = p.message
+                                            }
+                                        )
                                         val updated = batches + newBatch
                                         batches = updated
                                         repository.saveBatches(updated)
-                                    }.onFailure { err ->
-                                        generationError = err.message ?: "Terjadi kesalahan saat menghubungi ${selectedProvider.displayName}."
+                                        draftDone = 0
+                                    } catch (e: CancellationException) {
+                                        // Dijeda pengguna: draf sudah tersimpan, bisa dilanjutkan.
+                                        throw e
+                                    } catch (e: Exception) {
+                                        generationError = e.message
+                                            ?: "Terjadi kesalahan saat menghubungi ${selectedProvider.displayName}."
+                                    } finally {
+                                        isGenerating = false
+                                        generationJob = null
+                                        draftDone = repository.loadDraft(nextNum)?.questions?.size ?: 0
                                     }
                                 }
                             },
+                            onPauseGeneration = { generationJob?.cancel() },
                             onSaveProviderSettings = { newProvider, newKey ->
                                 selectedProvider = newProvider
                                 apiKey = newKey.trim()
@@ -90,6 +138,12 @@ class MainActivity : ComponentActivity() {
                     ScreenState.QUIZ -> {
                         QuizScreen(
                             batch = activeBatch,
+                            initialProgress = progressMap[activeBatch.batchNumber],
+                            stopSignal = stopSignal,
+                            onProgressChange = { p ->
+                                repository.saveQuizProgress(p)
+                                progressMap = progressMap + (p.batchNumber to p)
+                            },
                             onBack = { currentScreen = ScreenState.HOME },
                             onSubmit = { submittedAnswers ->
                                 val scoredBatch = calculateScores(activeBatch, submittedAnswers)
@@ -98,6 +152,8 @@ class MainActivity : ComponentActivity() {
                                 }
                                 batches = updated
                                 repository.saveBatches(updated)
+                                repository.clearQuizProgress(scoredBatch.batchNumber)
+                                progressMap = progressMap - scoredBatch.batchNumber
                                 currentScreen = ScreenState.RESULT
                             }
                         )

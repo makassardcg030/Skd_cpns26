@@ -50,6 +50,23 @@ data class Question(
     val explanation: String
 )
 
+/** Draf batch yang sedang dibuat bertahap (tersimpan per potongan, bisa dilanjutkan setelah dijeda/gagal). */
+data class DraftBatch(
+    val batchNumber: Int,
+    val questions: List<Question>
+)
+
+/** Progres ujian yang dijeda/ditinggal: jawaban, posisi soal, dan sisa waktu. */
+data class QuizProgress(
+    val batchNumber: Int,
+    val answers: Map<String, Int>,
+    val currentIndex: Int,
+    val remainingSeconds: Int,
+    val savedAt: Long
+)
+
+data class GenProgress(val done: Int, val total: Int, val message: String)
+
 data class BatchData(
     val batchNumber: Int,
     val title: String,
