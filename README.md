@@ -43,3 +43,10 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
 - **Verifikasi jawaban (opsional, bawaan aktif)**: untuk TWK dan TIU, AI kedua (diutamakan model berbeda dari pembuat soal) menjawab soal tanpa melihat kunci. Soal yang jawabannya tidak cocok dibuang dan dibuat ulang pada putaran berikutnya (`maxRounds`). TKP tidak diverifikasi karena berskala 1-5. Jika verifikasi gagal/format tidak terbaca, soal dipertahankan agar proses tidak macet. Saklar ada di dialog pengaturan (ikon kunci). Batch yang terverifikasi ditandai pada `createdBy`.
 - Keterbatasan: verifikasi mengurangi kunci jawaban yang salah, tetapi tidak menjamin 100% benar karena penjawab juga AI.
 
+
+## Pembaruan 4: Kunci Jawaban Lebih Akurat & Rotasi Penyedia AI
+
+- **Penalaran sebelum kunci**: AI wajib menulis penalaran singkat (`w`) *sebelum* menentukan kunci (`a`/`k`), bukan menebak kunci lalu membuat pembahasan yang membenarkannya. Pembahasan diakhiri penanda `Jawaban: X` (TWK/TIU) atau `Terbaik: X; Terburuk: Y` (TKP).
+- **Cek konsistensi pembahasan**: bila pembahasan menunjuk opsi berbeda dari kunci, soal dibuang dan dibuat ulang. Penanda dibuang dari teks yang ditampilkan.
+- **Verifikasi lebih ketat**: penjawab independen menalar dulu, urutan opsi diacak (menghapus bias posisi), boleh menjawab `-1` untuk soal ambigu/tanpa jawaban pasti (dibuang), dan TKP ikut diverifikasi (`verifyTkp`, `tkpMinScore` di `model_config.json`).
+- **Rotasi penyedia**: bila beberapa API Key terisi (ditandai ✓ di dialog kunci), potongan soal dibuat bergantian Gemini/Groq/OpenRouter. Penyedia yang gagal, kuota habis, atau key-nya ditolak otomatis digantikan penyedia lain. Verifikasi diutamakan oleh penyedia *lain* daripada pembuat soal. Saklar **Gantian antar penyedia** ada di dialog kunci.

@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.core.content.ContextCompat
 import id.cpnshots.app.data.BatchRepository
+import id.cpnshots.app.model.AiProvider
 import id.cpnshots.app.model.BatchData
 import id.cpnshots.app.model.QuestionCategory
 import id.cpnshots.app.service.GenerationManager
@@ -40,7 +41,15 @@ class MainActivity : ComponentActivity() {
             CPNSHotsTheme {
                 var batches by remember { mutableStateOf(repository.loadBatches()) }
                 var selectedProvider by remember { mutableStateOf(repository.getSelectedProvider()) }
-                var apiKey by remember { mutableStateOf(repository.getApiKey(selectedProvider)) }
+                // Naik setiap pengaturan penyedia/API Key/rotasi berubah, agar status di layar ikut diperbarui.
+                var providerTick by remember { mutableIntStateOf(0) }
+                val genProviders = remember(providerTick) { repository.getGenerationProviders() }
+                val keyReady = genProviders.any { it.apiKey.isNotBlank() }
+                val providerLabel = genProviders.joinToString(" + ") { it.provider.shortName }
+                val rotateProviders = remember(providerTick) { repository.getRotateProviders() }
+                val configuredCount = remember(providerTick) {
+                    AiProvider.entries.count { repository.getApiKey(it).isNotBlank() }
+                }
                 var currentScreen by remember { mutableStateOf(ScreenState.HOME) }
                 var activeBatchNumber by remember { mutableIntStateOf(1) }
                 var progressMap by remember { mutableStateOf(repository.loadAllQuizProgress()) }
@@ -78,7 +87,14 @@ class MainActivity : ComponentActivity() {
                         HomeScreen(
                             batches = batches,
                             selectedProvider = selectedProvider,
-                            apiKey = apiKey,
+                            keyReady = keyReady,
+                            providerLabel = providerLabel,
+                            rotateProviders = rotateProviders,
+                            configuredCount = configuredCount,
+                            onRotateProvidersChange = {
+                                repository.saveRotateProviders(it)
+                                providerTick++
+                            },
                             getKeyForProvider = { p -> repository.getApiKey(p) },
                             gen = gen,
                             showGenerationDialog = showGenerationDialog,
@@ -113,9 +129,9 @@ class MainActivity : ComponentActivity() {
                             onHideGenerationDialog = { showGenerationDialog = false },
                             onSaveProviderSettings = { newProvider, newKey ->
                                 selectedProvider = newProvider
-                                apiKey = newKey.trim()
                                 repository.saveSelectedProvider(newProvider)
-                                repository.saveApiKey(newProvider, apiKey)
+                                repository.saveApiKey(newProvider, newKey.trim())
+                                providerTick++
                             },
                             onDismissError = { GenerationManager.clearError() }
                         )

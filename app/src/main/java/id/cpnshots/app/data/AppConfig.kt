@@ -34,6 +34,9 @@ data class AppConfig(
     val busyCooldownMinutes: Long,
     val maxRetriesPerModel: Int,
     val backoffBaseMs: Long,
+    val verifyTokensPerQuestion: Int,
+    val verifyTkp: Boolean,
+    val tkpMinScore: Int,
     val providers: Map<String, ProviderConfig>
 ) {
     companion object {
@@ -87,6 +90,9 @@ data class AppConfig(
                 busyCooldownMinutes = root.optLong("busyCooldownMinutes", 5L),
                 maxRetriesPerModel = root.optInt("maxRetriesPerModel", 3).coerceAtLeast(1),
                 backoffBaseMs = root.optLong("backoffBaseMs", 2000L),
+                verifyTokensPerQuestion = root.optInt("verifyTokensPerQuestion", 160).coerceAtLeast(60),
+                verifyTkp = root.optBoolean("verifyTkp", true),
+                tkpMinScore = root.optInt("tkpMinScore", 4).coerceIn(1, 5),
                 providers = providers
             )
         }

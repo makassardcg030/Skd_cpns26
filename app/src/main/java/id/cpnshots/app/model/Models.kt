@@ -3,11 +3,12 @@ package id.cpnshots.app.model
 enum class AiProvider(
     val id: String,
     val displayName: String,
+    val shortName: String,
     val keyHintUrl: String
 ) {
-    GEMINI("gemini", "Gemini AI", "aistudio.google.com/apikey"),
-    GROQ("groq", "Groq (Gratis & Cepat)", "console.groq.com/keys"),
-    OPENROUTER("openrouter", "OpenRouter (:free)", "openrouter.ai/keys");
+    GEMINI("gemini", "Gemini AI", "Gemini", "aistudio.google.com/apikey"),
+    GROQ("groq", "Groq (Gratis & Cepat)", "Groq", "console.groq.com/keys"),
+    OPENROUTER("openrouter", "OpenRouter (:free)", "OpenRouter", "openrouter.ai/keys");
 
     companion object {
         fun fromId(id: String): AiProvider {
@@ -15,6 +16,9 @@ enum class AiProvider(
         }
     }
 }
+
+/** Pasangan penyedia AI + API Key yang ikut dalam rotasi pembuatan soal. */
+data class ProviderKey(val provider: AiProvider, val apiKey: String)
 
 enum class QuestionCategory(
     val code: String,
@@ -65,7 +69,13 @@ data class QuizProgress(
     val savedAt: Long
 )
 
-data class GenProgress(val done: Int, val total: Int, val message: String, val model: String = "")
+data class GenProgress(
+    val done: Int,
+    val total: Int,
+    val message: String,
+    val model: String = "",
+    val provider: String = ""
+)
 
 data class BatchData(
     val batchNumber: Int,

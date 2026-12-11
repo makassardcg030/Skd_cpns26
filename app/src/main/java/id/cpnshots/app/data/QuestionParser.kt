@@ -24,7 +24,7 @@ object QuestionParser {
     }
 
     /** Ambil setiap objek { ... } utuh di dalam array soal pertama, tahan terhadap JSON terpotong. */
-    private fun scanObjects(raw: String): List<JSONObject> {
+    internal fun scanObjects(raw: String): List<JSONObject> {
         val s = raw.trim()
         val out = mutableListOf<JSONObject>()
         var i = s.indexOf('[')
@@ -112,7 +112,8 @@ object QuestionParser {
         }
 
         val correctLabel = labels[finalScores.indexOf(finalScores.max())]
-        val explanation = str(obj, "e", "explanation").ifEmpty { "Jawaban paling tepat adalah opsi $correctLabel." }
+        val explanation = checkedExplanation(str(obj, "e", "explanation"), cat, finalScores)
+            .ifEmpty { "Jawaban paling tepat adalah opsi $correctLabel." }
 
         return Question(
             id = "",
@@ -123,6 +124,44 @@ object QuestionParser {
             options = (0 until 5).map { QuestionOption(labels[it], optTexts[it], finalScores[it]) },
             explanation = explanation
         )
+    }
+
+    // Penanda yang diminta di prompt: "Jawaban: B" (TWK/TIU) atau "Terbaik: B; Terburuk: D" (TKP).
+    private val answerMarker = Regex("""[Jj]awaban(?:\s+benar)?\s*[:=]\s*\(?([A-E])\)?(?![A-Za-z0-9-])""")
+    private val bestMarker = Regex("""[Tt]erbaik\s*[:=]\s*\(?([A-E])\)?(?![A-Za-z0-9-])""")
+    private val worstMarker = Regex("""[Tt]erburuk\s*[:=]\s*\(?([A-E])\)?(?![A-Za-z0-9-])""")
+    private val proseAnswer = Regex(
+        """(?:[Jj]awaban|[Oo]psi)\s+(?:yang\s+)?(?:paling\s+)?(?:benar|tepat)\s+(?:adalah\s+)?(?:opsi\s+)?\(?([A-E])\)?(?![A-Za-z0-9-])"""
+    )
+
+    /**
+     * Pastikan pembahasan TIDAK menunjuk opsi yang berbeda dari kunci. Jika berbeda, soal dibuang
+     * (IllegalArgumentException -> soal dilewati & dibuat ulang), sehingga pembahasan tidak pernah
+     * "membenarkan" opsi lain daripada kunci yang dipakai penilaian. Penanda dibuang dari teks akhir.
+     */
+    private fun checkedExplanation(raw: String, cat: QuestionCategory, scores: List<Int>): String {
+        if (raw.isEmpty()) return raw
+        val bestLabel = labels[scores.indexOf(scores.max())]
+        if (cat == QuestionCategory.TKP) {
+            val worstLabel = labels[scores.indexOf(scores.min())]
+            bestMarker.findAll(raw).lastOrNull()?.let {
+                require(it.groupValues[1] == bestLabel) { "pembahasan TKP menunjuk opsi terbaik yang berbeda dari skor" }
+            }
+            worstMarker.findAll(raw).lastOrNull()?.let {
+                require(it.groupValues[1] == worstLabel) { "pembahasan TKP menunjuk opsi terburuk yang berbeda dari skor" }
+            }
+        } else {
+            answerMarker.findAll(raw).lastOrNull()?.let {
+                require(it.groupValues[1] == bestLabel) { "pembahasan menunjuk jawaban yang berbeda dari kunci" }
+            }
+            proseAnswer.findAll(raw).forEach {
+                require(it.groupValues[1] == bestLabel) { "pembahasan menyebut jawaban benar yang berbeda dari kunci" }
+            }
+        }
+        var clean = raw.replace(answerMarker, "").replace(bestMarker, "").replace(worstMarker, "")
+        clean = clean.replace(Regex("\\s+"), " ").trim().trim(' ', ';', ',', '|', '-')
+        if (clean.isNotEmpty() && clean.last() !in ".!?") clean += "."
+        return clean
     }
 
     private fun intList(arr: org.json.JSONArray): List<Int> = (0 until arr.length()).map { arr.getInt(it) }

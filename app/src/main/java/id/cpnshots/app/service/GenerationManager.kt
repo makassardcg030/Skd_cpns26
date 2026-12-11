@@ -43,7 +43,8 @@ object GenerationManager {
                 done = p.done,
                 total = p.total,
                 message = p.message,
-                model = if (p.model.isNotEmpty()) p.model else it.model
+                model = if (p.model.isNotEmpty()) p.model else it.model,
+                provider = if (p.provider.isNotEmpty()) p.provider else it.provider
             )
         }
     }

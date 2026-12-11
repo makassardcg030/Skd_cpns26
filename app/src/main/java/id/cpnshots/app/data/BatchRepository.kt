@@ -4,6 +4,7 @@ import android.content.Context
 import id.cpnshots.app.model.AiProvider
 import id.cpnshots.app.model.BatchData
 import id.cpnshots.app.model.DraftBatch
+import id.cpnshots.app.model.ProviderKey
 import id.cpnshots.app.model.Question
 import id.cpnshots.app.model.QuestionCategory
 import id.cpnshots.app.model.QuestionOption
@@ -33,6 +34,28 @@ class BatchRepository(private val context: Context) {
 
     fun saveApiKey(provider: AiProvider, key: String) {
         prefs.edit().putString(keyName(provider), key.trim()).apply()
+    }
+
+    /** Rotasi penyedia: bila beberapa API Key terisi, potongan soal dibuat bergantian antar penyedia. */
+    fun getRotateProviders(): Boolean = prefs.getBoolean("rotate_providers", true)
+
+    fun saveRotateProviders(enabled: Boolean) {
+        prefs.edit().putBoolean("rotate_providers", enabled).apply()
+    }
+
+    /**
+     * Daftar penyedia yang dipakai membuat soal. Rotasi aktif (bawaan) -> SEMUA penyedia yang API Key-nya terisi,
+     * penyedia terpilih di urutan pertama. Rotasi mati / belum ada key -> hanya penyedia terpilih.
+     */
+    fun getGenerationProviders(): List<ProviderKey> {
+        val selected = getSelectedProvider()
+        val configured = AiProvider.entries.mapNotNull { p ->
+            getApiKey(p).trim().takeIf { it.isNotEmpty() }?.let { ProviderKey(p, it) }
+        }
+        if (getRotateProviders() && configured.isNotEmpty()) {
+            return configured.sortedBy { if (it.provider == selected) 0 else 1 }
+        }
+        return listOf(ProviderKey(selected, getApiKey(selected).trim()))
     }
 
     /** Verifikasi jawaban TWK/TIU oleh AI kedua (lebih akurat, sedikit lebih lama & lebih banyak token). */

@@ -1,82 +1,148 @@
 package id.cpnshots.app.data
 
 import id.cpnshots.app.model.AiProvider
+import id.cpnshots.app.model.ProviderKey
 import id.cpnshots.app.model.Question
+import id.cpnshots.app.model.QuestionCategory
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import org.json.JSONObject
 
 data class VerifyResult(
     val kept: List<Question>,
     val dropped: Int,
-    /** Jumlah soal yang dipertahankan DAN terbukti cocok jawabannya. */
+    /** Soal yang dipertahankan DAN terbukti cocok dengan jawaban penjawab independen. */
     val verified: Int,
+    /** Soal yang dipertahankan karena verifikasi tidak dapat dilakukan (error / format tak terbaca). */
+    val unverified: Int,
     val model: String
 )
 
 /**
- * Putaran verifikasi: AI kedua (diutamakan model berbeda) menjawab soal TWK/TIU TANPA melihat kunci.
- * Soal yang jawabannya tidak cocok dengan kunci dibuang (dibuat ulang di putaran berikutnya).
- * Murah: input hanya soal+opsi, output hanya deretan angka. Jika verifikasi gagal (error/format),
- * soal dipertahankan apa adanya agar proses tidak macet.
+ * Verifikasi kunci jawaban oleh AI independen.
+ *
+ * Perbedaan dengan versi lama (yang sering meloloskan kunci keliru):
+ *  - penjawab diminta MENALAR singkat dulu ("w") baru memilih jawaban, bukan menebak angka;
+ *  - urutan opsi DIACAK per soal sehingga bias posisi (selalu memilih A/B) tidak menutupi kunci keliru;
+ *  - penjawab boleh menjawab -1 bila tidak ada / lebih dari satu opsi benar -> soal ambigu dibuang;
+ *  - bila ada beberapa penyedia, verifikasi diutamakan oleh PENYEDIA LAIN (model berbeda keluarga);
+ *  - TKP ikut diverifikasi: opsi terbaik menurut penjawab harus berskor >= tkpMinScore.
  */
-class AnswerVerifier(private val client: AiClient) {
+class AnswerVerifier(private val client: AiClient, private val config: AppConfig) {
 
     private val system = "Kamu penjawab soal CPNS yang sangat teliti. Balas hanya JSON valid, tanpa teks lain."
+    private val labels = listOf("A", "B", "C", "D", "E")
 
     suspend fun verify(
-        provider: AiProvider,
-        apiKey: String,
+        candidates: List<ProviderKey>,
         questions: List<Question>,
+        generatorProvider: AiProvider,
         generatorModel: String,
+        gate: (AiProvider) -> Semaphore,
         onStatus: (String) -> Unit
     ): VerifyResult {
-        if (questions.isEmpty()) return VerifyResult(emptyList(), 0, 0, "")
+        if (questions.isEmpty()) return VerifyResult(emptyList(), 0, 0, 0, "")
+        val cat = questions.first().category
+        val perms = questions.map { (0..4).shuffled() } // perms[i][posisiTampil] = indeks opsi asli
+        val prompt = buildPrompt(questions, perms, cat)
 
-        val result = try {
-            client.generate(
-                provider = provider,
-                apiKey = apiKey,
-                system = system,
-                prompt = buildPrompt(questions),
-                maxTokens = questions.size * 12 + 200,
-                excludeModel = generatorModel,
-                onStatus = onStatus
-            )
-        } catch (e: AiException) {
-            if (e.fatal) throw e
-            onStatus("Verifikasi dilewati (${e.message?.take(60)}); soal dipertahankan")
-            return VerifyResult(questions, 0, 0, "")
+        for (c in candidates) {
+            val result = try {
+                gate(c.provider).withPermit {
+                    client.generate(
+                        provider = c.provider,
+                        apiKey = c.apiKey,
+                        system = system,
+                        prompt = prompt,
+                        maxTokens = questions.size * config.verifyTokensPerQuestion + 200,
+                        excludeModel = if (c.provider == generatorProvider) generatorModel else null,
+                        onStatus = onStatus
+                    )
+                }
+            } catch (e: AiException) {
+                onStatus("Verifikasi via ${c.provider.shortName} gagal (${e.message?.take(50)}), coba penyedia lain")
+                continue
+            }
+
+            val verdicts = QuestionParser.scanObjects(result.text)
+            if (verdicts.isEmpty()) {
+                onStatus("Format verifikasi ${c.provider.shortName} tidak terbaca, coba penyedia lain")
+                continue
+            }
+            return evaluate(questions, perms, verdicts, cat, result.model, onStatus, c.provider.shortName)
         }
 
-        val answers = parseAnswers(result.text)
-        if (answers == null || answers.size != questions.size) {
-            onStatus("Format hasil verifikasi tidak terbaca; soal dipertahankan")
-            return VerifyResult(questions, 0, 0, result.model)
-        }
+        onStatus("Verifikasi dilewati; soal dipertahankan tanpa verifikasi")
+        return VerifyResult(questions, 0, 0, questions.size, "")
+    }
+
+    private fun evaluate(
+        questions: List<Question>,
+        perms: List<List<Int>>,
+        verdicts: List<JSONObject>,
+        cat: QuestionCategory,
+        model: String,
+        onStatus: (String) -> Unit,
+        providerName: String
+    ): VerifyResult {
+        val byNumber = HashMap<Int, JSONObject>()
+        verdicts.forEach { o -> o.optInt("n", -1).takeIf { it > 0 }?.let { byNumber[it] = o } }
+        val positional = byNumber.isEmpty() && verdicts.size == questions.size
 
         val kept = mutableListOf<Question>()
+        var verified = 0
+        var dropped = 0
+        var unverified = 0
+        val answerKey = if (cat == QuestionCategory.TKP) "b" else "a"
+
         questions.forEachIndexed { i, q ->
-            val key = q.options.indexOfFirst { it.score == 5 }
-            if (answers[i] == key) kept.add(q)
+            val o = if (positional) verdicts[i] else byNumber[i + 1]
+            val shown = o?.let { readIndex(it, answerKey) }
+            if (o == null || shown == null) {
+                kept.add(q); unverified++
+                return@forEachIndexed
+            }
+            if (shown !in 0..4) { // -1 = penjawab menilai soal ambigu / tidak ada jawaban pasti
+                dropped++
+                return@forEachIndexed
+            }
+            val picked = q.options[perms[i][shown]]
+            val agrees = if (cat == QuestionCategory.TKP) picked.score >= config.tkpMinScore else picked.score == 5
+            if (agrees) { kept.add(q); verified++ } else dropped++
         }
-        return VerifyResult(kept, questions.size - kept.size, kept.size, result.model)
+        onStatus("Verifikasi $providerName: $verified cocok, $dropped dibuang, $unverified tak terverifikasi")
+        return VerifyResult(kept, dropped, verified, unverified, model)
     }
 
-    private fun buildPrompt(questions: List<Question>): String {
+    /** null = tidak ada / tidak terbaca; -1 = "tidak ada jawaban pasti"; 0..4 = indeks pada urutan tampil. */
+    private fun readIndex(o: JSONObject, key: String): Int? {
+        if (!o.has(key) || o.isNull(key)) return null
+        return when (val v = o.get(key)) {
+            is Number -> v.toInt()
+            is String -> v.trim().toIntOrNull() ?: labels.indexOf(v.trim().take(1).uppercase()).takeIf { it >= 0 }
+            else -> null
+        }
+    }
+
+    private fun buildPrompt(questions: List<Question>, perms: List<List<Int>>, cat: QuestionCategory): String {
         val sb = StringBuilder()
-        sb.append("Jawab setiap soal pilihan ganda berikut dengan teliti (telaah/hitung dengan cermat, keluarkan hanya hasil).\n")
-        sb.append("Balas JSON ringkas: {\"j\":[indeks jawaban 0-4 untuk soal 1..${questions.size}, berurutan]}\n")
+        if (cat == QuestionCategory.TKP) {
+            sb.append("Untuk setiap soal TKP (karakteristik pribadi ASN), pilih opsi PALING IDEAL menurut nilai ASN BerAKHLAK ")
+            sb.append("(melayani, profesional, berintegritas, solutif, sesuai aturan). ")
+            sb.append("Tulis analisis singkat di \"w\" (maks 2 kalimat), LALU isi \"b\" = indeks opsi terbaik (A=0 ... E=4).\n")
+            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"b\":0}]}\n")
+        } else {
+            sb.append("Jawab setiap soal pilihan ganda berikut dengan sangat teliti. ")
+            sb.append("Untuk tiap soal tulis penalaran/hitungan singkat di \"w\" (maks 2 kalimat), LALU isi \"a\" = indeks opsi yang benar (A=0 ... E=4). ")
+            sb.append("Jika tidak ada opsi yang benar atau lebih dari satu opsi benar, isi \"a\" = -1.\n")
+            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"a\":0}]}\n")
+        }
         questions.forEachIndexed { i, q ->
             sb.append("\n${i + 1}) ").append(q.text.replace('\n', ' ')).append('\n')
-            q.options.forEach { sb.append(it.label).append(". ").append(it.text.replace('\n', ' ')).append('\n') }
+            perms[i].forEachIndexed { shown, orig ->
+                sb.append(labels[shown]).append(". ").append(q.options[orig].text.replace('\n', ' ')).append('\n')
+            }
         }
         return sb.toString()
-    }
-
-    private fun parseAnswers(raw: String): List<Int>? {
-        val open = raw.indexOf('[')
-        if (open < 0) return null
-        val close = raw.indexOf(']', open)
-        val body = if (close > open) raw.substring(open + 1, close) else raw.substring(open + 1)
-        val nums = Regex("\\d+").findAll(body).map { it.value.toInt() }.toList()
-        return nums.takeIf { it.isNotEmpty() && it.all { n -> n in 0..4 } }
     }
 }

@@ -4,6 +4,7 @@ import id.cpnshots.app.model.AiProvider
 import id.cpnshots.app.model.BatchData
 import id.cpnshots.app.model.DraftBatch
 import id.cpnshots.app.model.GenProgress
+import id.cpnshots.app.model.ProviderKey
 import id.cpnshots.app.model.Question
 import id.cpnshots.app.model.QuestionCategory
 import kotlinx.coroutines.Dispatchers
@@ -43,16 +44,22 @@ class QuestionGenerator(
 
     private data class Chunk(val cat: QuestionCategory, val start: Int, val n: Int)
 
-    private val verifier = AnswerVerifier(client)
+    private val verifier = AnswerVerifier(client, config)
 
+    /**
+     * [providers] = semua penyedia yang ikut rotasi (urutan pertama = penyedia utama).
+     * Potongan soal dibagi bergantian antar penyedia; jika satu penyedia gagal/habis kuota/key ditolak,
+     * potongan itu langsung dicoba di penyedia berikutnya. Verifikasi jawaban diutamakan oleh
+     * penyedia LAIN daripada pembuat soalnya.
+     */
     suspend fun generateBatch(
-        provider: AiProvider,
-        apiKey: String,
+        providers: List<ProviderKey>,
         batchNumber: Int,
         previousBatches: List<BatchData>,
         verifyAnswers: Boolean,
         onProgress: (GenProgress) -> Unit
     ): BatchData {
+        require(providers.isNotEmpty()) { "Tidak ada penyedia AI yang dipilih." }
         resolver.beginSession()
         val total = QuestionCategory.entries.sumOf { it.targetCount }
 
@@ -68,16 +75,19 @@ class QuestionGenerator(
         previousQuestions.forEach { seen.add(fingerprint(it.text)) }
         collected.values.flatten().forEach { seen.add(fingerprint(it.text)) }
 
-        val parallel = config.providers[provider.id]?.parallel ?: 2
-        val semaphore = Semaphore(parallel)
+        val alive = providers.toMutableList()
+        val semaphores = providers.associate { it.provider to Semaphore(config.providers[it.provider.id]?.parallel ?: 2) }
+        val totalParallel = providers.sumOf { config.providers[it.provider.id]?.parallel ?: 2 }
         val saveMutex = Mutex()
         var currentModel = ""
-        var lastModel = ""
+        var currentProvider = ""
         var lastError: AiException? = null
         var verifiedTotal = 0
         var droppedTotal = 0
+        var unverifiedTotal = 0
+        val used = LinkedHashMap<String, String>() // nama penyedia -> model terakhir yang berhasil
 
-        fun report(msg: String) = onProgress(GenProgress(done(), total, msg, currentModel))
+        fun report(msg: String) = onProgress(GenProgress(done(), total, msg, currentModel, currentProvider))
 
         fun buildChunks(): List<Chunk> {
             val out = mutableListOf<Chunk>()
@@ -92,7 +102,7 @@ class QuestionGenerator(
             return out
         }
 
-        suspend fun runChunk(chunk: Chunk) {
+        suspend fun runChunk(chunk: Chunk, rotation: Int) {
             currentCoroutineContext().ensureActive()
             val cat = chunk.cat
             val list = collected.getValue(cat)
@@ -104,54 +114,90 @@ class QuestionGenerator(
             val avoid = (previousQuestions.filter { it.category == cat } + list)
                 .takeLast(config.avoidCount)
                 .map { it.text.replace('\n', ' ').take(55) }
+            val prompt = buildPrompt(cat, chunk.n, batchNumber, quotas, avoid)
 
-            try {
-                val result = client.generate(
-                    provider = provider,
-                    apiKey = apiKey,
-                    system = systemPrompt,
-                    prompt = buildPrompt(cat, chunk.n, batchNumber, quotas, avoid),
-                    maxTokens = minOf(config.maxOutputTokens, chunk.n * config.tokensPerQuestion + 300),
-                    onModel = { m ->
-                        currentModel = m
-                        report("${cat.code}: memakai $m")
-                    },
-                    onStatus = { msg -> report("${cat.code}: $msg") }
-                )
-                lastModel = result.model
+            // Urutan penyedia untuk potongan ini: mulai dari giliran [rotation], lalu sisanya sebagai cadangan.
+            val snapshot = alive.toList()
+            if (snapshot.isEmpty()) return
+            val start = Math.floorMod(rotation, snapshot.size)
+            val order = snapshot.indices.map { snapshot[(start + it) % snapshot.size] }
+
+            for (pk in order) {
+                currentCoroutineContext().ensureActive()
+                if (pk !in alive) continue
+                val pName = pk.provider.shortName
+
+                val result = try {
+                    semaphores.getValue(pk.provider).withPermit {
+                        client.generate(
+                            provider = pk.provider,
+                            apiKey = pk.apiKey,
+                            system = systemPrompt,
+                            prompt = prompt,
+                            maxTokens = minOf(config.maxOutputTokens, chunk.n * config.tokensPerQuestion + 300),
+                            onModel = { m ->
+                                currentModel = m
+                                currentProvider = pName
+                                report("${cat.code}: $pName memakai $m")
+                            },
+                            onStatus = { msg -> report("${cat.code}: $msg") }
+                        )
+                    }
+                } catch (e: AiException) {
+                    lastError = e
+                    if (e.fatal) {
+                        if (alive.size <= 1) throw e
+                        alive.remove(pk) // key salah/ditolak: keluarkan dari rotasi, lanjut penyedia lain
+                        report("$pName dilewati: ${e.message?.take(70)}")
+                    } else if (alive.size > 1) {
+                        report("${cat.code}: $pName gagal, pindah ke penyedia lain")
+                    }
+                    continue
+                }
                 currentModel = result.model
+                currentProvider = pName
 
                 val fresh = QuestionParser.parse(result.text, cat)
                     .filter { seen.add(fingerprint(it.text)) }
                     .take(chunk.n)
 
                 if (fresh.isEmpty()) {
-                    lastError = AiException("Model mengembalikan soal ${cat.code} yang tidak valid.")
-                    return
+                    lastError = AiException("$pName mengembalikan soal ${cat.code} yang tidak valid.")
+                    continue // coba penyedia berikutnya
                 }
+                used[pName] = result.model
 
-                // Verifikasi kunci jawaban (TWK/TIU saja; TKP berskala 1-5 dan bersifat penilaian).
+                // Verifikasi kunci jawaban oleh AI independen (diutamakan penyedia lain).
                 var accepted = fresh
-                if (verifyAnswers && cat != QuestionCategory.TKP) {
-                    report("${cat.code}: memverifikasi ${fresh.size} jawaban dengan AI kedua...")
-                    val v = verifier.verify(provider, apiKey, fresh, result.model) { msg -> report("${cat.code}: $msg") }
+                if (verifyAnswers && (cat != QuestionCategory.TKP || config.verifyTkp)) {
+                    report("${cat.code}: memverifikasi ${fresh.size} jawaban dengan AI independen...")
+                    val others = alive.filter { it.provider != pk.provider }
+                    val shift = if (others.isEmpty()) 0 else Math.floorMod(rotation, others.size)
+                    val verifierOrder = others.drop(shift) + others.take(shift) + alive.filter { it.provider == pk.provider }
+                    val v = verifier.verify(
+                        candidates = verifierOrder,
+                        questions = fresh,
+                        generatorProvider = pk.provider,
+                        generatorModel = result.model,
+                        gate = { semaphores.getValue(it) },
+                        onStatus = { msg -> report("${cat.code}: $msg") }
+                    )
                     accepted = v.kept
                     verifiedTotal += v.verified
                     droppedTotal += v.dropped
+                    unverifiedTotal += v.unverified
                     if (v.dropped > 0) {
-                        report("${cat.code}: ${v.dropped} soal dibuang (jawaban tidak cocok), akan dibuat ulang")
+                        report("${cat.code}: ${v.dropped} soal dibuang (kunci tidak cocok/ambigu), akan dibuat ulang")
                     }
                     if (accepted.isEmpty()) return
                 }
                 list.addAll(accepted)
                 saveMutex.withLock {
-                    val snapshot = DraftBatch(batchNumber, collected.values.flatten())
-                    withContext(Dispatchers.IO) { repository.saveDraft(snapshot) }
+                    val snap = DraftBatch(batchNumber, collected.values.flatten())
+                    withContext(Dispatchers.IO) { repository.saveDraft(snap) }
                 }
                 report("${cat.code}: ${list.size}/${cat.targetCount} soal tersimpan")
-            } catch (e: AiException) {
-                if (e.fatal) throw e
-                lastError = e
+                return
             }
         }
 
@@ -165,8 +211,9 @@ class QuestionGenerator(
                 chunks.mapIndexed { idx, chunk ->
                     async {
                         // Jeda tipis di awal agar permintaan paralel tidak menembak bersamaan.
-                        if (idx < parallel) delay(idx * config.staggerMs)
-                        semaphore.withPermit { runChunk(chunk) }
+                        if (idx < totalParallel) delay(idx * config.staggerMs)
+                        // Rotasi bergeser tiap putaran, sehingga potongan yang gagal jatuh ke penyedia lain.
+                        runChunk(chunk, idx + round - 1)
                     }
                 }.awaitAll()
             }
@@ -189,13 +236,24 @@ class QuestionGenerator(
             }
         }
 
-        val creator = if (lastModel.isNotEmpty()) "${provider.displayName} • $lastModel" else provider.displayName
-        val verifyNote = if (verifyAnswers && verifiedTotal > 0) " • $verifiedTotal soal TWK/TIU terverifikasi" else ""
+        val creator = if (used.isNotEmpty()) {
+            used.entries.joinToString(" + ") { "${it.key} • ${it.value}" }
+        } else {
+            providers.joinToString(" + ") { it.provider.displayName }
+        }
+        val rotateNote = if (used.size > 1) " • rotasi ${used.size} penyedia" else ""
+        val verifyNote = when {
+            !verifyAnswers -> ""
+            verifiedTotal > 0 -> " • $verifiedTotal soal terverifikasi silang" +
+                (if (unverifiedTotal > 0) ", $unverifiedTotal belum terverifikasi" else "")
+            unverifiedTotal > 0 -> " • verifikasi tidak tersedia"
+            else -> ""
+        }
         val batch = BatchData(
             batchNumber = batchNumber,
             title = "Batch $batchNumber — Tryout SKD HOTS Online",
             sourceRef = "https://rekrutmencpns.id/materi#materi",
-            createdBy = "$creator (Online Generator)$verifyNote",
+            createdBy = "$creator$rotateNote (Online Generator)$verifyNote",
             questions = questions
         )
         withContext(Dispatchers.IO) { repository.clearDraft() }
@@ -209,10 +267,11 @@ class QuestionGenerator(
         quotas: Map<String, Int>,
         avoid: List<String>
     ): String {
-        val keyField = if (cat == QuestionCategory.TKP) {
+        val tkp = cat == QuestionCategory.TKP
+        val keyField = if (tkp) {
             "\"k\":[skor opsi A-E, permutasi 1,2,3,4,5 tanpa kembar, urutan acak]"
         } else {
-            "\"a\":<indeks jawaban benar 0-4, variasikan posisinya>"
+            "\"a\":<indeks jawaban benar 0-4 (0=A,1=B,2=C,3=D,4=E), variasikan posisinya>"
         }
         val sb = StringBuilder()
         sb.append("Buat $n soal HOTS ${cat.code} (${cat.fullName}) SKD CPNS 2026, Batch $batchNumber. ")
@@ -226,10 +285,22 @@ class QuestionGenerator(
         if (rule.isNotEmpty()) sb.append(rule).append("\n")
         if (avoid.isNotEmpty()) sb.append("Jangan mirip: ").append(avoid.joinToString(" | ")).append("\n")
         sb.append("Variasi: ").append(Random.nextInt(1000, 9999)).append("\n")
-        sb.append("Balas JSON ringkas saja (tanpa markdown):\n")
+        sb.append("Balas JSON ringkas saja (tanpa markdown). URUTAN KUNCI WAJIB: o, w, ")
+        sb.append(if (tkp) "k" else "a").append(", e.\n")
         sb.append("{\"q\":[{\"s\":\"submateri\",\"t\":\"soal\",\"o\":[\"opsi\",\"opsi\",\"opsi\",\"opsi\",\"opsi\"],")
+        sb.append("\"w\":\"penalaran/hitungan singkat maks 2 kalimat\",")
         sb.append(keyField)
         sb.append(",\"e\":\"pembahasan maks 2 kalimat\"}]}\n")
+        if (tkp) {
+            sb.append("Tulis \"w\" (analisis singkat nilai tiap opsi) SEBELUM \"k\"; skor \"k\" harus mengikuti analisis itu. ")
+            sb.append("\"e\" menjelaskan mengapa opsi berskor 5 paling ideal dan DIAKHIRI persis: \"Terbaik: <huruf opsi skor 5>; Terburuk: <huruf opsi skor 1>\" ")
+            sb.append("(huruf = urutan opsi pada \"o\", A=pertama). Pembahasan tidak boleh menyebut opsi lain sebagai terbaik.\n")
+        } else {
+            sb.append("Tulis \"w\" (penalaran/hitungan sampai jawaban PASTI) SEBELUM \"a\"; \"a\" harus hasil dari \"w\", jangan menebak. ")
+            sb.append("Tepat SATU opsi benar dan empat pengecoh harus pasti salah; hindari soal ambigu atau berbasis opini. ")
+            sb.append("\"e\" membenarkan HANYA opsi pada \"a\" dan DIAKHIRI persis: \"Jawaban: <huruf>\" ")
+            sb.append("(huruf = urutan opsi pada \"o\", A=pertama, sesuai indeks \"a\").\n")
+        }
         sb.append("Opsi tanpa awalan huruf. Tepat $n item.")
         return sb.toString()
     }

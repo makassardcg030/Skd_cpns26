@@ -27,7 +27,11 @@ import id.cpnshots.app.ui.theme.*
 fun HomeScreen(
     batches: List<BatchData>,
     selectedProvider: AiProvider,
-    apiKey: String,
+    keyReady: Boolean,
+    providerLabel: String,
+    rotateProviders: Boolean,
+    configuredCount: Int,
+    onRotateProvidersChange: (Boolean) -> Unit,
     getKeyForProvider: (AiProvider) -> String,
     gen: GenState,
     showGenerationDialog: Boolean,
@@ -58,7 +62,7 @@ fun HomeScreen(
                 title = {
                     Column {
                         Text("CAT SKD CPNS HOTS", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text("Ref: rekrutmencpns.id/materi • ${selectedProvider.displayName}", fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
+                        Text("Ref: rekrutmencpns.id/materi • $providerLabel", fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -93,7 +97,7 @@ fun HomeScreen(
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AmberAccent)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "Pembuat Soal Online: ${selectedProvider.displayName}",
+                                "Pembuat Soal Online: $providerLabel",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
@@ -112,8 +116,12 @@ fun HomeScreen(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = if (apiKey.isBlank()) "API Key ${selectedProvider.displayName}: Belum diatur (Ketuk ikon kunci)" else "API Key ${selectedProvider.displayName}: Tersimpan & Siap Online",
-                                color = if (apiKey.isBlank()) AmberAccent else Color(0xFFB9F6CA),
+                                text = when {
+                                    !keyReady -> "API Key $providerLabel: Belum diatur (Ketuk ikon kunci)"
+                                    providerLabel.contains(" + ") -> "Rotasi aktif: $providerLabel (bergantian & saling cadangan)"
+                                    else -> "API Key $providerLabel: Tersimpan & Siap Online"
+                                },
+                                color = if (!keyReady) AmberAccent else Color(0xFFB9F6CA),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -167,7 +175,7 @@ fun HomeScreen(
                             text = if (canCreateNext && draftDone > 0) {
                                 "Draf tersimpan: $draftDone dari ${QuestionCategory.entries.sumOf { it.targetCount }} soal sudah jadi. Lanjutkan tanpa mengulang dari awal."
                             } else if (canCreateNext) {
-                                "Batch sebelumnya sudah selesai! Klik tombol di bawah agar ${selectedProvider.displayName} membuat 110 soal HOTS baru secara bertahap."
+                                "Batch sebelumnya sudah selesai! Klik tombol di bawah agar $providerLabel membuat 110 soal HOTS baru secara bertahap."
                             } else {
                                 "Terkunci: Selesaikan dan submit seluruh jawaban pada Batch ${batches.lastOrNull()?.batchNumber ?: 1} terlebih dahulu untuk membuka Batch $nextBatchNumber."
                             },
@@ -177,7 +185,7 @@ fun HomeScreen(
                         Spacer(Modifier.height(12.dp))
                         Button(
                             onClick = {
-                                if (apiKey.isBlank()) {
+                                if (!keyReady) {
                                     showApiKeyDialog = true
                                 } else {
                                     onGenerateNextBatch()
@@ -192,9 +200,9 @@ fun HomeScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 when {
-                                    apiKey.isBlank() && canCreateNext -> "Atur API Key & Buat Batch $nextBatchNumber"
+                                    !keyReady && canCreateNext -> "Atur API Key & Buat Batch $nextBatchNumber"
                                     draftDone > 0 -> "Lanjutkan Batch $nextBatchNumber ($draftDone/${QuestionCategory.entries.sumOf { it.targetCount }} soal)"
-                                    else -> "Generate Batch $nextBatchNumber (${selectedProvider.displayName})"
+                                    else -> "Generate Batch $nextBatchNumber ($providerLabel)"
                                 }
                             )
                         }
@@ -223,7 +231,10 @@ fun HomeScreen(
                                     dialogProvider = provider
                                     tempKey = getKeyForProvider(provider)
                                 },
-                                label = { Text(provider.displayName, fontSize = 12.sp) }
+                                label = {
+                                    val filled = if (getKeyForProvider(provider).isNotBlank()) " ✓" else ""
+                                    Text(provider.displayName + filled, fontSize = 12.sp)
+                                }
                             )
                         }
                     }
@@ -244,9 +255,28 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            Text("Gantian antar penyedia", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextDark)
+                            Text(
+                                if (configuredCount >= 2) {
+                                    "$configuredCount API Key terisi. Soal dibuat bergantian antar penyedia; jika satu gagal/kuota habis, otomatis pindah ke yang lain. Verifikasi dilakukan oleh penyedia lain."
+                                } else {
+                                    "Isi API Key lebih dari satu penyedia (tanda ✓) agar pembuatan soal bergantian dan saling cadangan."
+                                },
+                                fontSize = 11.sp,
+                                color = TextMuted
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(checked = rotateProviders, onCheckedChange = onRotateProvidersChange)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Verifikasi jawaban (AI kedua)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextDark)
                             Text(
-                                "AI kedua menjawab soal TWK/TIU tanpa melihat kunci; yang tidak cocok dibuang dan dibuat ulang. Lebih akurat, tapi sedikit lebih lama dan boros token.",
+                                "AI kedua menalar & menjawab soal (TWK/TIU/TKP) tanpa melihat kunci, dengan urutan opsi diacak; yang tidak cocok atau ambigu dibuang dan dibuat ulang. Lebih akurat, tapi lebih lama dan boros token.",
                                 fontSize = 11.sp,
                                 color = TextMuted
                             )

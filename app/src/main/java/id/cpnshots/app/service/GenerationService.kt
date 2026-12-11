@@ -71,14 +71,14 @@ class GenerationService : Service() {
         )
         val generator = QuestionGenerator(AiClient(config, resolver), resolver, repository, syllabus, config)
 
-        val provider = repository.getSelectedProvider()
-        val apiKey = repository.getApiKey(provider)
+        val providers = repository.getGenerationProviders()
+        val poolLabel = providers.joinToString(" + ") { it.provider.shortName }
         val batches = repository.loadBatches()
         val batchNumber = (batches.maxOfOrNull { it.batchNumber } ?: 0) + 1
         val initialDone = repository.loadDraft(batchNumber)?.questions?.size ?: 0
 
         acquireWakeLock()
-        GenerationManager.begin(batchNumber, provider.displayName, initialDone, TOTAL)
+        GenerationManager.begin(batchNumber, poolLabel, initialDone, TOTAL)
 
         var resultTitle = ""
         var resultText = ""
@@ -86,12 +86,11 @@ class GenerationService : Service() {
         val job: Job = scope.launch {
             try {
                 val newBatch = generator.generateBatch(
-                    provider = provider,
-                    apiKey = apiKey,
+                    providers = providers,
                     batchNumber = batchNumber,
                     previousBatches = batches,
                     verifyAnswers = repository.getVerifyAnswers(),
-                    onProgress = { p -> onProgress(batchNumber, provider.displayName, p) }
+                    onProgress = { p -> onProgress(batchNumber, poolLabel, p) }
                 )
                 repository.appendBatch(newBatch)
                 GenerationManager.end(null)
@@ -124,8 +123,10 @@ class GenerationService : Service() {
     private fun onProgress(batchNumber: Int, providerName: String, p: GenProgress) {
         GenerationManager.progress(p)
         val title = "Membuat Batch $batchNumber • ${p.done}/${p.total} soal"
-        val modelLine = if (p.model.isNotEmpty()) "$providerName • ${p.model}" else providerName
-        val text = modelLine + "\n" + p.message
+        val current = if (p.provider.isNotEmpty()) p.provider else providerName
+        val modelLine = if (p.model.isNotEmpty()) "$current • ${p.model}" else current
+        val pool = if (providerName.contains(" + ")) "Rotasi: $providerName\n" else ""
+        val text = modelLine + "\n" + pool + p.message
         getSystemService(NotificationManager::class.java)
             .notify(NOTIF_PROGRESS, progressNotification(title, text, p.done, p.total))
     }

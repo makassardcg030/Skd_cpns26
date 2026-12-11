@@ -189,6 +189,14 @@ private fun WrongQuestionCard(batch: BatchData, question: Question) {
                     Text("Penjelasan:", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = NavyPrimary)
                     Spacer(Modifier.height(4.dp))
                     Text(question.explanation, fontSize = 13.sp, lineHeight = 19.sp, color = TextDark)
+                    if (bestOption != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Kunci yang dipakai penilaian: ${bestOption.label}",
+                            fontSize = 11.sp,
+                            color = TextMuted
+                        )
+                    }
                 }
             }
         }
