@@ -41,6 +41,8 @@ data class AppConfig(
     val verifyTokensPerQuestion: Int,
     val verifyTkp: Boolean,
     val tkpMinScore: Int,
+    /** Batas karakter acuan tempelan pengguna yang disisipkan ke prompt tiap potongan soal. */
+    val referenceBudgetChars: Int,
     val providers: Map<String, ProviderConfig>
 ) {
     companion object {
@@ -99,6 +101,7 @@ data class AppConfig(
                 verifyTokensPerQuestion = root.optInt("verifyTokensPerQuestion", 160).coerceAtLeast(60),
                 verifyTkp = root.optBoolean("verifyTkp", true),
                 tkpMinScore = root.optInt("tkpMinScore", 4).coerceIn(1, 5),
+                referenceBudgetChars = root.optInt("referenceBudgetChars", 1800).coerceIn(300, 6000),
                 providers = providers
             )
         }

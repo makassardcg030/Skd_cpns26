@@ -17,6 +17,7 @@
   "verifyTokensPerQuestion": 160,
   "verifyTkp": true,
   "tkpMinScore": 4,
+  "referenceBudgetChars": 1800,
   "providers": {
     "gemini": {
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",

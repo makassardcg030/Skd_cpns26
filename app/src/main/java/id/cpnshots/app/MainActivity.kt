@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
                 val keyReady = genProviders.any { it.apiKey.isNotBlank() }
                 val providerLabel = genProviders.joinToString(" + ") { it.provider.shortName }
                 val rotateProviders = remember(providerTick) { repository.getRotateProviders() }
+                var referenceText by remember { mutableStateOf(repository.getReferenceText()) }
                 val configuredCount = remember(providerTick) {
                     AiProvider.entries.count { repository.getApiKey(it).isNotBlank() }
                 }
@@ -91,6 +92,11 @@ class MainActivity : ComponentActivity() {
                             providerLabel = providerLabel,
                             rotateProviders = rotateProviders,
                             configuredCount = configuredCount,
+                            referenceText = referenceText,
+                            onSaveReference = {
+                                repository.saveReferenceText(it)
+                                referenceText = repository.getReferenceText()
+                            },
                             onRotateProvidersChange = {
                                 repository.saveRotateProviders(it)
                                 providerTick++

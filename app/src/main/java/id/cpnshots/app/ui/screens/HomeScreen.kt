@@ -2,6 +2,8 @@ package id.cpnshots.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import id.cpnshots.app.data.ReferenceText
 import id.cpnshots.app.model.AiProvider
 import id.cpnshots.app.model.BatchData
 import id.cpnshots.app.model.QuestionCategory
@@ -32,6 +35,8 @@ fun HomeScreen(
     rotateProviders: Boolean,
     configuredCount: Int,
     onRotateProvidersChange: (Boolean) -> Unit,
+    referenceText: String,
+    onSaveReference: (String) -> Unit,
     getKeyForProvider: (AiProvider) -> String,
     gen: GenState,
     showGenerationDialog: Boolean,
@@ -50,6 +55,8 @@ fun HomeScreen(
 ) {
     val generationError = gen.error
     var showApiKeyDialog by remember { mutableStateOf(false) }
+    var showReferenceDialog by remember { mutableStateOf(false) }
+    var tempReference by remember(showReferenceDialog) { mutableStateOf(referenceText) }
     var dialogProvider by remember(selectedProvider, showApiKeyDialog) { mutableStateOf(selectedProvider) }
     var tempKey by remember(dialogProvider, showApiKeyDialog) { mutableStateOf(getKeyForProvider(dialogProvider)) }
 
@@ -125,6 +132,21 @@ fun HomeScreen(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { showReferenceDialog = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Description, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (referenceText.isBlank()) "Tempel kisi-kisi / materi (opsional)"
+                                else "Acuan tempelan: ${referenceText.length} karakter (ubah)",
+                                fontSize = 13.sp
                             )
                         }
                     }
@@ -211,6 +233,59 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    if (showReferenceDialog) {
+        AlertDialog(
+            onDismissRequest = { showReferenceDialog = false },
+            title = { Text("Acuan Kisi-kisi / Materi", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        "Cari kisi-kisi atau materi SKD dari sumber resmi (mis. Kepmen PANRB atau BKN), salin teksnya, lalu tempel di sini. " +
+                            "Hanya teks (bukan PDF atau gambar). Berlaku untuk pembuatan soal berikutnya.",
+                        fontSize = 12.sp,
+                        color = TextMuted
+                    )
+                    OutlinedTextField(
+                        value = tempReference,
+                        onValueChange = { tempReference = it.take(ReferenceText.MAX_CHARS) },
+                        label = { Text("Tempel teks di sini") },
+                        minLines = 6,
+                        maxLines = 12,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "${tempReference.length}/${ReferenceText.MAX_CHARS} karakter",
+                        fontSize = 11.sp,
+                        color = TextMuted
+                    )
+                    Text(
+                        "Hanya paragraf yang relevan dengan submateri tiap soal yang dikirim ke AI, jadi teks panjang tidak menghabiskan kuota gratis. " +
+                            "Pastikan teks berasal dari sumber yang Anda percaya: AI akan mengutamakan isinya.",
+                        fontSize = 11.sp,
+                        color = TextMuted
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSaveReference(tempReference)
+                    showReferenceDialog = false
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                Row {
+                    if (tempReference.isNotEmpty()) {
+                        TextButton(onClick = { tempReference = "" }) { Text("Kosongkan") }
+                    }
+                    TextButton(onClick = { showReferenceDialog = false }) { Text("Batal") }
+                }
+            }
+        )
     }
 
     if (showApiKeyDialog) {

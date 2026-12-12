@@ -36,6 +36,13 @@ class BatchRepository(private val context: Context) {
         prefs.edit().putString(keyName(provider), key.trim()).apply()
     }
 
+    /** Acuan kisi-kisi/materi yang ditempel pengguna (opsional). Dibersihkan & dibatasi panjangnya saat disimpan. */
+    fun getReferenceText(): String = prefs.getString("reference_text", "") ?: ""
+
+    fun saveReferenceText(raw: String) {
+        prefs.edit().putString("reference_text", ReferenceText.sanitize(raw)).apply()
+    }
+
     /** Rotasi penyedia: bila beberapa API Key terisi, potongan soal dibuat bergantian antar penyedia. */
     fun getRotateProviders(): Boolean = prefs.getBoolean("rotate_providers", true)
 
