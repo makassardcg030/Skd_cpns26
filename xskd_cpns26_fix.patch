@@ -1,0 +1,946 @@
+diff --git a/README.md b/README.md
+index c5b0b12..1285bf7 100644
+--- a/README.md
++++ b/README.md
+@@ -43,3 +43,10 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
+ - **Verifikasi jawaban (opsional, bawaan aktif)**: untuk TWK dan TIU, AI kedua (diutamakan model berbeda dari pembuat soal) menjawab soal tanpa melihat kunci. Soal yang jawabannya tidak cocok dibuang dan dibuat ulang pada putaran berikutnya (`maxRounds`). TKP tidak diverifikasi karena berskala 1-5. Jika verifikasi gagal/format tidak terbaca, soal dipertahankan agar proses tidak macet. Saklar ada di dialog pengaturan (ikon kunci). Batch yang terverifikasi ditandai pada `createdBy`.
+ - Keterbatasan: verifikasi mengurangi kunci jawaban yang salah, tetapi tidak menjamin 100% benar karena penjawab juga AI.
+ 
++
++## Pembaruan 4: Kunci Jawaban Lebih Akurat & Rotasi Penyedia AI
++
++- **Penalaran sebelum kunci**: AI wajib menulis penalaran singkat (`w`) *sebelum* menentukan kunci (`a`/`k`), bukan menebak kunci lalu membuat pembahasan yang membenarkannya. Pembahasan diakhiri penanda `Jawaban: X` (TWK/TIU) atau `Terbaik: X; Terburuk: Y` (TKP).
++- **Cek konsistensi pembahasan**: bila pembahasan menunjuk opsi berbeda dari kunci, soal dibuang dan dibuat ulang. Penanda dibuang dari teks yang ditampilkan.
++- **Verifikasi lebih ketat**: penjawab independen menalar dulu, urutan opsi diacak (menghapus bias posisi), boleh menjawab `-1` untuk soal ambigu/tanpa jawaban pasti (dibuang), dan TKP ikut diverifikasi (`verifyTkp`, `tkpMinScore` di `model_config.json`).
++- **Rotasi penyedia**: bila beberapa API Key terisi (ditandai ✓ di dialog kunci), potongan soal dibuat bergantian Gemini/Groq/OpenRouter. Penyedia yang gagal, kuota habis, atau key-nya ditolak otomatis digantikan penyedia lain. Verifikasi diutamakan oleh penyedia *lain* daripada pembuat soal. Saklar **Gantian antar penyedia** ada di dialog kunci.
+diff --git a/app/src/main/assets/model_config.json b/app/src/main/assets/model_config.json
+index 86c4eae..0ca0db2 100644
+--- a/app/src/main/assets/model_config.json
++++ b/app/src/main/assets/model_config.json
+@@ -4,7 +4,7 @@
+   "staggerMs": 400,
+   "requestTimeoutSec": 100,
+   "temperature": 0.9,
+-  "tokensPerQuestion": 600,
++  "tokensPerQuestion": 800,
+   "maxOutputTokens": 8192,
+   "disableGeminiThinking": true,
+   "modelCacheHours": 12,
+@@ -14,6 +14,9 @@
+   "backoffBaseMs": 1500,
+   "maxBackoffMs": 20000,
+   "maxRounds": 6,
++  "verifyTokensPerQuestion": 160,
++  "verifyTkp": true,
++  "tkpMinScore": 4,
+   "providers": {
+     "gemini": {
+       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+diff --git a/app/src/main/java/id/cpnshots/app/MainActivity.kt b/app/src/main/java/id/cpnshots/app/MainActivity.kt
+index e774e23..c32d7db 100644
+--- a/app/src/main/java/id/cpnshots/app/MainActivity.kt
++++ b/app/src/main/java/id/cpnshots/app/MainActivity.kt
+@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.compose.runtime.*
+ import androidx.core.content.ContextCompat
+ import id.cpnshots.app.data.BatchRepository
++import id.cpnshots.app.model.AiProvider
+ import id.cpnshots.app.model.BatchData
+ import id.cpnshots.app.model.QuestionCategory
+ import id.cpnshots.app.service.GenerationManager
+@@ -40,7 +41,15 @@ class MainActivity : ComponentActivity() {
+             CPNSHotsTheme {
+                 var batches by remember { mutableStateOf(repository.loadBatches()) }
+                 var selectedProvider by remember { mutableStateOf(repository.getSelectedProvider()) }
+-                var apiKey by remember { mutableStateOf(repository.getApiKey(selectedProvider)) }
++                // Naik setiap pengaturan penyedia/API Key/rotasi berubah, agar status di layar ikut diperbarui.
++                var providerTick by remember { mutableIntStateOf(0) }
++                val genProviders = remember(providerTick) { repository.getGenerationProviders() }
++                val keyReady = genProviders.any { it.apiKey.isNotBlank() }
++                val providerLabel = genProviders.joinToString(" + ") { it.provider.shortName }
++                val rotateProviders = remember(providerTick) { repository.getRotateProviders() }
++                val configuredCount = remember(providerTick) {
++                    AiProvider.entries.count { repository.getApiKey(it).isNotBlank() }
++                }
+                 var currentScreen by remember { mutableStateOf(ScreenState.HOME) }
+                 var activeBatchNumber by remember { mutableIntStateOf(1) }
+                 var progressMap by remember { mutableStateOf(repository.loadAllQuizProgress()) }
+@@ -78,7 +87,14 @@ class MainActivity : ComponentActivity() {
+                         HomeScreen(
+                             batches = batches,
+                             selectedProvider = selectedProvider,
+-                            apiKey = apiKey,
++                            keyReady = keyReady,
++                            providerLabel = providerLabel,
++                            rotateProviders = rotateProviders,
++                            configuredCount = configuredCount,
++                            onRotateProvidersChange = {
++                                repository.saveRotateProviders(it)
++                                providerTick++
++                            },
+                             getKeyForProvider = { p -> repository.getApiKey(p) },
+                             gen = gen,
+                             showGenerationDialog = showGenerationDialog,
+@@ -113,9 +129,9 @@ class MainActivity : ComponentActivity() {
+                             onHideGenerationDialog = { showGenerationDialog = false },
+                             onSaveProviderSettings = { newProvider, newKey ->
+                                 selectedProvider = newProvider
+-                                apiKey = newKey.trim()
+                                 repository.saveSelectedProvider(newProvider)
+-                                repository.saveApiKey(newProvider, apiKey)
++                                repository.saveApiKey(newProvider, newKey.trim())
++                                providerTick++
+                             },
+                             onDismissError = { GenerationManager.clearError() }
+                         )
+diff --git a/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt b/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt
+index 62ee149..f89883d 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt
+@@ -1,82 +1,148 @@
+ package id.cpnshots.app.data
+ 
+ import id.cpnshots.app.model.AiProvider
++import id.cpnshots.app.model.ProviderKey
+ import id.cpnshots.app.model.Question
++import id.cpnshots.app.model.QuestionCategory
++import kotlinx.coroutines.sync.Semaphore
++import kotlinx.coroutines.sync.withPermit
++import org.json.JSONObject
+ 
+ data class VerifyResult(
+     val kept: List<Question>,
+     val dropped: Int,
+-    /** Jumlah soal yang dipertahankan DAN terbukti cocok jawabannya. */
++    /** Soal yang dipertahankan DAN terbukti cocok dengan jawaban penjawab independen. */
+     val verified: Int,
++    /** Soal yang dipertahankan karena verifikasi tidak dapat dilakukan (error / format tak terbaca). */
++    val unverified: Int,
+     val model: String
+ )
+ 
+ /**
+- * Putaran verifikasi: AI kedua (diutamakan model berbeda) menjawab soal TWK/TIU TANPA melihat kunci.
+- * Soal yang jawabannya tidak cocok dengan kunci dibuang (dibuat ulang di putaran berikutnya).
+- * Murah: input hanya soal+opsi, output hanya deretan angka. Jika verifikasi gagal (error/format),
+- * soal dipertahankan apa adanya agar proses tidak macet.
++ * Verifikasi kunci jawaban oleh AI independen.
++ *
++ * Perbedaan dengan versi lama (yang sering meloloskan kunci keliru):
++ *  - penjawab diminta MENALAR singkat dulu ("w") baru memilih jawaban, bukan menebak angka;
++ *  - urutan opsi DIACAK per soal sehingga bias posisi (selalu memilih A/B) tidak menutupi kunci keliru;
++ *  - penjawab boleh menjawab -1 bila tidak ada / lebih dari satu opsi benar -> soal ambigu dibuang;
++ *  - bila ada beberapa penyedia, verifikasi diutamakan oleh PENYEDIA LAIN (model berbeda keluarga);
++ *  - TKP ikut diverifikasi: opsi terbaik menurut penjawab harus berskor >= tkpMinScore.
+  */
+-class AnswerVerifier(private val client: AiClient) {
++class AnswerVerifier(private val client: AiClient, private val config: AppConfig) {
+ 
+     private val system = "Kamu penjawab soal CPNS yang sangat teliti. Balas hanya JSON valid, tanpa teks lain."
++    private val labels = listOf("A", "B", "C", "D", "E")
+ 
+     suspend fun verify(
+-        provider: AiProvider,
+-        apiKey: String,
++        candidates: List<ProviderKey>,
+         questions: List<Question>,
++        generatorProvider: AiProvider,
+         generatorModel: String,
++        gate: (AiProvider) -> Semaphore,
+         onStatus: (String) -> Unit
+     ): VerifyResult {
+-        if (questions.isEmpty()) return VerifyResult(emptyList(), 0, 0, "")
++        if (questions.isEmpty()) return VerifyResult(emptyList(), 0, 0, 0, "")
++        val cat = questions.first().category
++        val perms = questions.map { (0..4).shuffled() } // perms[i][posisiTampil] = indeks opsi asli
++        val prompt = buildPrompt(questions, perms, cat)
+ 
+-        val result = try {
+-            client.generate(
+-                provider = provider,
+-                apiKey = apiKey,
+-                system = system,
+-                prompt = buildPrompt(questions),
+-                maxTokens = questions.size * 12 + 200,
+-                excludeModel = generatorModel,
+-                onStatus = onStatus
+-            )
+-        } catch (e: AiException) {
+-            if (e.fatal) throw e
+-            onStatus("Verifikasi dilewati (${e.message?.take(60)}); soal dipertahankan")
+-            return VerifyResult(questions, 0, 0, "")
+-        }
++        for (c in candidates) {
++            val result = try {
++                gate(c.provider).withPermit {
++                    client.generate(
++                        provider = c.provider,
++                        apiKey = c.apiKey,
++                        system = system,
++                        prompt = prompt,
++                        maxTokens = questions.size * config.verifyTokensPerQuestion + 200,
++                        excludeModel = if (c.provider == generatorProvider) generatorModel else null,
++                        onStatus = onStatus
++                    )
++                }
++            } catch (e: AiException) {
++                onStatus("Verifikasi via ${c.provider.shortName} gagal (${e.message?.take(50)}), coba penyedia lain")
++                continue
++            }
+ 
+-        val answers = parseAnswers(result.text)
+-        if (answers == null || answers.size != questions.size) {
+-            onStatus("Format hasil verifikasi tidak terbaca; soal dipertahankan")
+-            return VerifyResult(questions, 0, 0, result.model)
++            val verdicts = QuestionParser.scanObjects(result.text)
++            if (verdicts.isEmpty()) {
++                onStatus("Format verifikasi ${c.provider.shortName} tidak terbaca, coba penyedia lain")
++                continue
++            }
++            return evaluate(questions, perms, verdicts, cat, result.model, onStatus, c.provider.shortName)
+         }
+ 
++        onStatus("Verifikasi dilewati; soal dipertahankan tanpa verifikasi")
++        return VerifyResult(questions, 0, 0, questions.size, "")
++    }
++
++    private fun evaluate(
++        questions: List<Question>,
++        perms: List<List<Int>>,
++        verdicts: List<JSONObject>,
++        cat: QuestionCategory,
++        model: String,
++        onStatus: (String) -> Unit,
++        providerName: String
++    ): VerifyResult {
++        val byNumber = HashMap<Int, JSONObject>()
++        verdicts.forEach { o -> o.optInt("n", -1).takeIf { it > 0 }?.let { byNumber[it] = o } }
++        val positional = byNumber.isEmpty() && verdicts.size == questions.size
++
+         val kept = mutableListOf<Question>()
++        var verified = 0
++        var dropped = 0
++        var unverified = 0
++        val answerKey = if (cat == QuestionCategory.TKP) "b" else "a"
++
+         questions.forEachIndexed { i, q ->
+-            val key = q.options.indexOfFirst { it.score == 5 }
+-            if (answers[i] == key) kept.add(q)
++            val o = if (positional) verdicts[i] else byNumber[i + 1]
++            val shown = o?.let { readIndex(it, answerKey) }
++            if (o == null || shown == null) {
++                kept.add(q); unverified++
++                return@forEachIndexed
++            }
++            if (shown !in 0..4) { // -1 = penjawab menilai soal ambigu / tidak ada jawaban pasti
++                dropped++
++                return@forEachIndexed
++            }
++            val picked = q.options[perms[i][shown]]
++            val agrees = if (cat == QuestionCategory.TKP) picked.score >= config.tkpMinScore else picked.score == 5
++            if (agrees) { kept.add(q); verified++ } else dropped++
+         }
+-        return VerifyResult(kept, questions.size - kept.size, kept.size, result.model)
++        onStatus("Verifikasi $providerName: $verified cocok, $dropped dibuang, $unverified tak terverifikasi")
++        return VerifyResult(kept, dropped, verified, unverified, model)
+     }
+ 
+-    private fun buildPrompt(questions: List<Question>): String {
++    /** null = tidak ada / tidak terbaca; -1 = "tidak ada jawaban pasti"; 0..4 = indeks pada urutan tampil. */
++    private fun readIndex(o: JSONObject, key: String): Int? {
++        if (!o.has(key) || o.isNull(key)) return null
++        return when (val v = o.get(key)) {
++            is Number -> v.toInt()
++            is String -> v.trim().toIntOrNull() ?: labels.indexOf(v.trim().take(1).uppercase()).takeIf { it >= 0 }
++            else -> null
++        }
++    }
++
++    private fun buildPrompt(questions: List<Question>, perms: List<List<Int>>, cat: QuestionCategory): String {
+         val sb = StringBuilder()
+-        sb.append("Jawab setiap soal pilihan ganda berikut dengan teliti (telaah/hitung dengan cermat, keluarkan hanya hasil).\n")
+-        sb.append("Balas JSON ringkas: {\"j\":[indeks jawaban 0-4 untuk soal 1..${questions.size}, berurutan]}\n")
++        if (cat == QuestionCategory.TKP) {
++            sb.append("Untuk setiap soal TKP (karakteristik pribadi ASN), pilih opsi PALING IDEAL menurut nilai ASN BerAKHLAK ")
++            sb.append("(melayani, profesional, berintegritas, solutif, sesuai aturan). ")
++            sb.append("Tulis analisis singkat di \"w\" (maks 2 kalimat), LALU isi \"b\" = indeks opsi terbaik (A=0 ... E=4).\n")
++            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"b\":0}]}\n")
++        } else {
++            sb.append("Jawab setiap soal pilihan ganda berikut dengan sangat teliti. ")
++            sb.append("Untuk tiap soal tulis penalaran/hitungan singkat di \"w\" (maks 2 kalimat), LALU isi \"a\" = indeks opsi yang benar (A=0 ... E=4). ")
++            sb.append("Jika tidak ada opsi yang benar atau lebih dari satu opsi benar, isi \"a\" = -1.\n")
++            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"a\":0}]}\n")
++        }
+         questions.forEachIndexed { i, q ->
+             sb.append("\n${i + 1}) ").append(q.text.replace('\n', ' ')).append('\n')
+-            q.options.forEach { sb.append(it.label).append(". ").append(it.text.replace('\n', ' ')).append('\n') }
++            perms[i].forEachIndexed { shown, orig ->
++                sb.append(labels[shown]).append(". ").append(q.options[orig].text.replace('\n', ' ')).append('\n')
++            }
+         }
+         return sb.toString()
+     }
+-
+-    private fun parseAnswers(raw: String): List<Int>? {
+-        val open = raw.indexOf('[')
+-        if (open < 0) return null
+-        val close = raw.indexOf(']', open)
+-        val body = if (close > open) raw.substring(open + 1, close) else raw.substring(open + 1)
+-        val nums = Regex("\\d+").findAll(body).map { it.value.toInt() }.toList()
+-        return nums.takeIf { it.isNotEmpty() && it.all { n -> n in 0..4 } }
+-    }
+ }
+diff --git a/app/src/main/java/id/cpnshots/app/data/AppConfig.kt b/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
+index cd2216c..520750e 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
+@@ -34,6 +34,9 @@ data class AppConfig(
+     val busyCooldownMinutes: Long,
+     val maxRetriesPerModel: Int,
+     val backoffBaseMs: Long,
++    val verifyTokensPerQuestion: Int,
++    val verifyTkp: Boolean,
++    val tkpMinScore: Int,
+     val providers: Map<String, ProviderConfig>
+ ) {
+     companion object {
+@@ -87,6 +90,9 @@ data class AppConfig(
+                 busyCooldownMinutes = root.optLong("busyCooldownMinutes", 5L),
+                 maxRetriesPerModel = root.optInt("maxRetriesPerModel", 3).coerceAtLeast(1),
+                 backoffBaseMs = root.optLong("backoffBaseMs", 2000L),
++                verifyTokensPerQuestion = root.optInt("verifyTokensPerQuestion", 160).coerceAtLeast(60),
++                verifyTkp = root.optBoolean("verifyTkp", true),
++                tkpMinScore = root.optInt("tkpMinScore", 4).coerceIn(1, 5),
+                 providers = providers
+             )
+         }
+diff --git a/app/src/main/java/id/cpnshots/app/data/BatchRepository.kt b/app/src/main/java/id/cpnshots/app/data/BatchRepository.kt
+index 9cd361c..e9f3688 100644
+--- a/app/src/main/java/id/cpnshots/app/data/BatchRepository.kt
++++ b/app/src/main/java/id/cpnshots/app/data/BatchRepository.kt
+@@ -4,6 +4,7 @@ import android.content.Context
+ import id.cpnshots.app.model.AiProvider
+ import id.cpnshots.app.model.BatchData
+ import id.cpnshots.app.model.DraftBatch
++import id.cpnshots.app.model.ProviderKey
+ import id.cpnshots.app.model.Question
+ import id.cpnshots.app.model.QuestionCategory
+ import id.cpnshots.app.model.QuestionOption
+@@ -35,6 +36,28 @@ class BatchRepository(private val context: Context) {
+         prefs.edit().putString(keyName(provider), key.trim()).apply()
+     }
+ 
++    /** Rotasi penyedia: bila beberapa API Key terisi, potongan soal dibuat bergantian antar penyedia. */
++    fun getRotateProviders(): Boolean = prefs.getBoolean("rotate_providers", true)
++
++    fun saveRotateProviders(enabled: Boolean) {
++        prefs.edit().putBoolean("rotate_providers", enabled).apply()
++    }
++
++    /**
++     * Daftar penyedia yang dipakai membuat soal. Rotasi aktif (bawaan) -> SEMUA penyedia yang API Key-nya terisi,
++     * penyedia terpilih di urutan pertama. Rotasi mati / belum ada key -> hanya penyedia terpilih.
++     */
++    fun getGenerationProviders(): List<ProviderKey> {
++        val selected = getSelectedProvider()
++        val configured = AiProvider.entries.mapNotNull { p ->
++            getApiKey(p).trim().takeIf { it.isNotEmpty() }?.let { ProviderKey(p, it) }
++        }
++        if (getRotateProviders() && configured.isNotEmpty()) {
++            return configured.sortedBy { if (it.provider == selected) 0 else 1 }
++        }
++        return listOf(ProviderKey(selected, getApiKey(selected).trim()))
++    }
++
+     /** Verifikasi jawaban TWK/TIU oleh AI kedua (lebih akurat, sedikit lebih lama & lebih banyak token). */
+     fun getVerifyAnswers(): Boolean = prefs.getBoolean("verify_answers", true)
+ 
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+index 7a06e86..96875f7 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+@@ -4,6 +4,7 @@ import id.cpnshots.app.model.AiProvider
+ import id.cpnshots.app.model.BatchData
+ import id.cpnshots.app.model.DraftBatch
+ import id.cpnshots.app.model.GenProgress
++import id.cpnshots.app.model.ProviderKey
+ import id.cpnshots.app.model.Question
+ import id.cpnshots.app.model.QuestionCategory
+ import kotlinx.coroutines.Dispatchers
+@@ -43,16 +44,22 @@ class QuestionGenerator(
+ 
+     private data class Chunk(val cat: QuestionCategory, val start: Int, val n: Int)
+ 
+-    private val verifier = AnswerVerifier(client)
++    private val verifier = AnswerVerifier(client, config)
+ 
++    /**
++     * [providers] = semua penyedia yang ikut rotasi (urutan pertama = penyedia utama).
++     * Potongan soal dibagi bergantian antar penyedia; jika satu penyedia gagal/habis kuota/key ditolak,
++     * potongan itu langsung dicoba di penyedia berikutnya. Verifikasi jawaban diutamakan oleh
++     * penyedia LAIN daripada pembuat soalnya.
++     */
+     suspend fun generateBatch(
+-        provider: AiProvider,
+-        apiKey: String,
++        providers: List<ProviderKey>,
+         batchNumber: Int,
+         previousBatches: List<BatchData>,
+         verifyAnswers: Boolean,
+         onProgress: (GenProgress) -> Unit
+     ): BatchData {
++        require(providers.isNotEmpty()) { "Tidak ada penyedia AI yang dipilih." }
+         resolver.beginSession()
+         val total = QuestionCategory.entries.sumOf { it.targetCount }
+ 
+@@ -68,16 +75,19 @@ class QuestionGenerator(
+         previousQuestions.forEach { seen.add(fingerprint(it.text)) }
+         collected.values.flatten().forEach { seen.add(fingerprint(it.text)) }
+ 
+-        val parallel = config.providers[provider.id]?.parallel ?: 2
+-        val semaphore = Semaphore(parallel)
++        val alive = providers.toMutableList()
++        val semaphores = providers.associate { it.provider to Semaphore(config.providers[it.provider.id]?.parallel ?: 2) }
++        val totalParallel = providers.sumOf { config.providers[it.provider.id]?.parallel ?: 2 }
+         val saveMutex = Mutex()
+         var currentModel = ""
+-        var lastModel = ""
++        var currentProvider = ""
+         var lastError: AiException? = null
+         var verifiedTotal = 0
+         var droppedTotal = 0
++        var unverifiedTotal = 0
++        val used = LinkedHashMap<String, String>() // nama penyedia -> model terakhir yang berhasil
+ 
+-        fun report(msg: String) = onProgress(GenProgress(done(), total, msg, currentModel))
++        fun report(msg: String) = onProgress(GenProgress(done(), total, msg, currentModel, currentProvider))
+ 
+         fun buildChunks(): List<Chunk> {
+             val out = mutableListOf<Chunk>()
+@@ -92,7 +102,7 @@ class QuestionGenerator(
+             return out
+         }
+ 
+-        suspend fun runChunk(chunk: Chunk) {
++        suspend fun runChunk(chunk: Chunk, rotation: Int) {
+             currentCoroutineContext().ensureActive()
+             val cat = chunk.cat
+             val list = collected.getValue(cat)
+@@ -104,54 +114,90 @@ class QuestionGenerator(
+             val avoid = (previousQuestions.filter { it.category == cat } + list)
+                 .takeLast(config.avoidCount)
+                 .map { it.text.replace('\n', ' ').take(55) }
++            val prompt = buildPrompt(cat, chunk.n, batchNumber, quotas, avoid)
+ 
+-            try {
+-                val result = client.generate(
+-                    provider = provider,
+-                    apiKey = apiKey,
+-                    system = systemPrompt,
+-                    prompt = buildPrompt(cat, chunk.n, batchNumber, quotas, avoid),
+-                    maxTokens = minOf(config.maxOutputTokens, chunk.n * config.tokensPerQuestion + 300),
+-                    onModel = { m ->
+-                        currentModel = m
+-                        report("${cat.code}: memakai $m")
+-                    },
+-                    onStatus = { msg -> report("${cat.code}: $msg") }
+-                )
+-                lastModel = result.model
++            // Urutan penyedia untuk potongan ini: mulai dari giliran [rotation], lalu sisanya sebagai cadangan.
++            val snapshot = alive.toList()
++            if (snapshot.isEmpty()) return
++            val start = Math.floorMod(rotation, snapshot.size)
++            val order = snapshot.indices.map { snapshot[(start + it) % snapshot.size] }
++
++            for (pk in order) {
++                currentCoroutineContext().ensureActive()
++                if (pk !in alive) continue
++                val pName = pk.provider.shortName
++
++                val result = try {
++                    semaphores.getValue(pk.provider).withPermit {
++                        client.generate(
++                            provider = pk.provider,
++                            apiKey = pk.apiKey,
++                            system = systemPrompt,
++                            prompt = prompt,
++                            maxTokens = minOf(config.maxOutputTokens, chunk.n * config.tokensPerQuestion + 300),
++                            onModel = { m ->
++                                currentModel = m
++                                currentProvider = pName
++                                report("${cat.code}: $pName memakai $m")
++                            },
++                            onStatus = { msg -> report("${cat.code}: $msg") }
++                        )
++                    }
++                } catch (e: AiException) {
++                    lastError = e
++                    if (e.fatal) {
++                        if (alive.size <= 1) throw e
++                        alive.remove(pk) // key salah/ditolak: keluarkan dari rotasi, lanjut penyedia lain
++                        report("$pName dilewati: ${e.message?.take(70)}")
++                    } else if (alive.size > 1) {
++                        report("${cat.code}: $pName gagal, pindah ke penyedia lain")
++                    }
++                    continue
++                }
+                 currentModel = result.model
++                currentProvider = pName
+ 
+                 val fresh = QuestionParser.parse(result.text, cat)
+                     .filter { seen.add(fingerprint(it.text)) }
+                     .take(chunk.n)
+ 
+                 if (fresh.isEmpty()) {
+-                    lastError = AiException("Model mengembalikan soal ${cat.code} yang tidak valid.")
+-                    return
++                    lastError = AiException("$pName mengembalikan soal ${cat.code} yang tidak valid.")
++                    continue // coba penyedia berikutnya
+                 }
++                used[pName] = result.model
+ 
+-                // Verifikasi kunci jawaban (TWK/TIU saja; TKP berskala 1-5 dan bersifat penilaian).
++                // Verifikasi kunci jawaban oleh AI independen (diutamakan penyedia lain).
+                 var accepted = fresh
+-                if (verifyAnswers && cat != QuestionCategory.TKP) {
+-                    report("${cat.code}: memverifikasi ${fresh.size} jawaban dengan AI kedua...")
+-                    val v = verifier.verify(provider, apiKey, fresh, result.model) { msg -> report("${cat.code}: $msg") }
++                if (verifyAnswers && (cat != QuestionCategory.TKP || config.verifyTkp)) {
++                    report("${cat.code}: memverifikasi ${fresh.size} jawaban dengan AI independen...")
++                    val others = alive.filter { it.provider != pk.provider }
++                    val shift = if (others.isEmpty()) 0 else Math.floorMod(rotation, others.size)
++                    val verifierOrder = others.drop(shift) + others.take(shift) + alive.filter { it.provider == pk.provider }
++                    val v = verifier.verify(
++                        candidates = verifierOrder,
++                        questions = fresh,
++                        generatorProvider = pk.provider,
++                        generatorModel = result.model,
++                        gate = { semaphores.getValue(it) },
++                        onStatus = { msg -> report("${cat.code}: $msg") }
++                    )
+                     accepted = v.kept
+                     verifiedTotal += v.verified
+                     droppedTotal += v.dropped
++                    unverifiedTotal += v.unverified
+                     if (v.dropped > 0) {
+-                        report("${cat.code}: ${v.dropped} soal dibuang (jawaban tidak cocok), akan dibuat ulang")
++                        report("${cat.code}: ${v.dropped} soal dibuang (kunci tidak cocok/ambigu), akan dibuat ulang")
+                     }
+                     if (accepted.isEmpty()) return
+                 }
+                 list.addAll(accepted)
+                 saveMutex.withLock {
+-                    val snapshot = DraftBatch(batchNumber, collected.values.flatten())
+-                    withContext(Dispatchers.IO) { repository.saveDraft(snapshot) }
++                    val snap = DraftBatch(batchNumber, collected.values.flatten())
++                    withContext(Dispatchers.IO) { repository.saveDraft(snap) }
+                 }
+                 report("${cat.code}: ${list.size}/${cat.targetCount} soal tersimpan")
+-            } catch (e: AiException) {
+-                if (e.fatal) throw e
+-                lastError = e
++                return
+             }
+         }
+ 
+@@ -165,8 +211,9 @@ class QuestionGenerator(
+                 chunks.mapIndexed { idx, chunk ->
+                     async {
+                         // Jeda tipis di awal agar permintaan paralel tidak menembak bersamaan.
+-                        if (idx < parallel) delay(idx * config.staggerMs)
+-                        semaphore.withPermit { runChunk(chunk) }
++                        if (idx < totalParallel) delay(idx * config.staggerMs)
++                        // Rotasi bergeser tiap putaran, sehingga potongan yang gagal jatuh ke penyedia lain.
++                        runChunk(chunk, idx + round - 1)
+                     }
+                 }.awaitAll()
+             }
+@@ -189,13 +236,24 @@ class QuestionGenerator(
+             }
+         }
+ 
+-        val creator = if (lastModel.isNotEmpty()) "${provider.displayName} • $lastModel" else provider.displayName
+-        val verifyNote = if (verifyAnswers && verifiedTotal > 0) " • $verifiedTotal soal TWK/TIU terverifikasi" else ""
++        val creator = if (used.isNotEmpty()) {
++            used.entries.joinToString(" + ") { "${it.key} • ${it.value}" }
++        } else {
++            providers.joinToString(" + ") { it.provider.displayName }
++        }
++        val rotateNote = if (used.size > 1) " • rotasi ${used.size} penyedia" else ""
++        val verifyNote = when {
++            !verifyAnswers -> ""
++            verifiedTotal > 0 -> " • $verifiedTotal soal terverifikasi silang" +
++                (if (unverifiedTotal > 0) ", $unverifiedTotal belum terverifikasi" else "")
++            unverifiedTotal > 0 -> " • verifikasi tidak tersedia"
++            else -> ""
++        }
+         val batch = BatchData(
+             batchNumber = batchNumber,
+             title = "Batch $batchNumber — Tryout SKD HOTS Online",
+             sourceRef = "https://rekrutmencpns.id/materi#materi",
+-            createdBy = "$creator (Online Generator)$verifyNote",
++            createdBy = "$creator$rotateNote (Online Generator)$verifyNote",
+             questions = questions
+         )
+         withContext(Dispatchers.IO) { repository.clearDraft() }
+@@ -209,10 +267,11 @@ class QuestionGenerator(
+         quotas: Map<String, Int>,
+         avoid: List<String>
+     ): String {
+-        val keyField = if (cat == QuestionCategory.TKP) {
++        val tkp = cat == QuestionCategory.TKP
++        val keyField = if (tkp) {
+             "\"k\":[skor opsi A-E, permutasi 1,2,3,4,5 tanpa kembar, urutan acak]"
+         } else {
+-            "\"a\":<indeks jawaban benar 0-4, variasikan posisinya>"
++            "\"a\":<indeks jawaban benar 0-4 (0=A,1=B,2=C,3=D,4=E), variasikan posisinya>"
+         }
+         val sb = StringBuilder()
+         sb.append("Buat $n soal HOTS ${cat.code} (${cat.fullName}) SKD CPNS 2026, Batch $batchNumber. ")
+@@ -226,10 +285,22 @@ class QuestionGenerator(
+         if (rule.isNotEmpty()) sb.append(rule).append("\n")
+         if (avoid.isNotEmpty()) sb.append("Jangan mirip: ").append(avoid.joinToString(" | ")).append("\n")
+         sb.append("Variasi: ").append(Random.nextInt(1000, 9999)).append("\n")
+-        sb.append("Balas JSON ringkas saja (tanpa markdown):\n")
++        sb.append("Balas JSON ringkas saja (tanpa markdown). URUTAN KUNCI WAJIB: o, w, ")
++        sb.append(if (tkp) "k" else "a").append(", e.\n")
+         sb.append("{\"q\":[{\"s\":\"submateri\",\"t\":\"soal\",\"o\":[\"opsi\",\"opsi\",\"opsi\",\"opsi\",\"opsi\"],")
++        sb.append("\"w\":\"penalaran/hitungan singkat maks 2 kalimat\",")
+         sb.append(keyField)
+         sb.append(",\"e\":\"pembahasan maks 2 kalimat\"}]}\n")
++        if (tkp) {
++            sb.append("Tulis \"w\" (analisis singkat nilai tiap opsi) SEBELUM \"k\"; skor \"k\" harus mengikuti analisis itu. ")
++            sb.append("\"e\" menjelaskan mengapa opsi berskor 5 paling ideal dan DIAKHIRI persis: \"Terbaik: <huruf opsi skor 5>; Terburuk: <huruf opsi skor 1>\" ")
++            sb.append("(huruf = urutan opsi pada \"o\", A=pertama). Pembahasan tidak boleh menyebut opsi lain sebagai terbaik.\n")
++        } else {
++            sb.append("Tulis \"w\" (penalaran/hitungan sampai jawaban PASTI) SEBELUM \"a\"; \"a\" harus hasil dari \"w\", jangan menebak. ")
++            sb.append("Tepat SATU opsi benar dan empat pengecoh harus pasti salah; hindari soal ambigu atau berbasis opini. ")
++            sb.append("\"e\" membenarkan HANYA opsi pada \"a\" dan DIAKHIRI persis: \"Jawaban: <huruf>\" ")
++            sb.append("(huruf = urutan opsi pada \"o\", A=pertama, sesuai indeks \"a\").\n")
++        }
+         sb.append("Opsi tanpa awalan huruf. Tepat $n item.")
+         return sb.toString()
+     }
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionParser.kt b/app/src/main/java/id/cpnshots/app/data/QuestionParser.kt
+index aa24963..d1ca2d6 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionParser.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionParser.kt
+@@ -24,7 +24,7 @@ object QuestionParser {
+     }
+ 
+     /** Ambil setiap objek { ... } utuh di dalam array soal pertama, tahan terhadap JSON terpotong. */
+-    private fun scanObjects(raw: String): List<JSONObject> {
++    internal fun scanObjects(raw: String): List<JSONObject> {
+         val s = raw.trim()
+         val out = mutableListOf<JSONObject>()
+         var i = s.indexOf('[')
+@@ -112,7 +112,8 @@ object QuestionParser {
+         }
+ 
+         val correctLabel = labels[finalScores.indexOf(finalScores.max())]
+-        val explanation = str(obj, "e", "explanation").ifEmpty { "Jawaban paling tepat adalah opsi $correctLabel." }
++        val explanation = checkedExplanation(str(obj, "e", "explanation"), cat, finalScores)
++            .ifEmpty { "Jawaban paling tepat adalah opsi $correctLabel." }
+ 
+         return Question(
+             id = "",
+@@ -125,6 +126,44 @@ object QuestionParser {
+         )
+     }
+ 
++    // Penanda yang diminta di prompt: "Jawaban: B" (TWK/TIU) atau "Terbaik: B; Terburuk: D" (TKP).
++    private val answerMarker = Regex("""[Jj]awaban(?:\s+benar)?\s*[:=]\s*\(?([A-E])\)?(?![A-Za-z0-9-])""")
++    private val bestMarker = Regex("""[Tt]erbaik\s*[:=]\s*\(?([A-E])\)?(?![A-Za-z0-9-])""")
++    private val worstMarker = Regex("""[Tt]erburuk\s*[:=]\s*\(?([A-E])\)?(?![A-Za-z0-9-])""")
++    private val proseAnswer = Regex(
++        """(?:[Jj]awaban|[Oo]psi)\s+(?:yang\s+)?(?:paling\s+)?(?:benar|tepat)\s+(?:adalah\s+)?(?:opsi\s+)?\(?([A-E])\)?(?![A-Za-z0-9-])"""
++    )
++
++    /**
++     * Pastikan pembahasan TIDAK menunjuk opsi yang berbeda dari kunci. Jika berbeda, soal dibuang
++     * (IllegalArgumentException -> soal dilewati & dibuat ulang), sehingga pembahasan tidak pernah
++     * "membenarkan" opsi lain daripada kunci yang dipakai penilaian. Penanda dibuang dari teks akhir.
++     */
++    private fun checkedExplanation(raw: String, cat: QuestionCategory, scores: List<Int>): String {
++        if (raw.isEmpty()) return raw
++        val bestLabel = labels[scores.indexOf(scores.max())]
++        if (cat == QuestionCategory.TKP) {
++            val worstLabel = labels[scores.indexOf(scores.min())]
++            bestMarker.findAll(raw).lastOrNull()?.let {
++                require(it.groupValues[1] == bestLabel) { "pembahasan TKP menunjuk opsi terbaik yang berbeda dari skor" }
++            }
++            worstMarker.findAll(raw).lastOrNull()?.let {
++                require(it.groupValues[1] == worstLabel) { "pembahasan TKP menunjuk opsi terburuk yang berbeda dari skor" }
++            }
++        } else {
++            answerMarker.findAll(raw).lastOrNull()?.let {
++                require(it.groupValues[1] == bestLabel) { "pembahasan menunjuk jawaban yang berbeda dari kunci" }
++            }
++            proseAnswer.findAll(raw).forEach {
++                require(it.groupValues[1] == bestLabel) { "pembahasan menyebut jawaban benar yang berbeda dari kunci" }
++            }
++        }
++        var clean = raw.replace(answerMarker, "").replace(bestMarker, "").replace(worstMarker, "")
++        clean = clean.replace(Regex("\\s+"), " ").trim().trim(' ', ';', ',', '|', '-')
++        if (clean.isNotEmpty() && clean.last() !in ".!?") clean += "."
++        return clean
++    }
++
+     private fun intList(arr: org.json.JSONArray): List<Int> = (0 until arr.length()).map { arr.getInt(it) }
+ 
+     private fun answerIndex(v: Any?): Int {
+diff --git a/app/src/main/java/id/cpnshots/app/model/Models.kt b/app/src/main/java/id/cpnshots/app/model/Models.kt
+index 6ecee9f..2d49871 100644
+--- a/app/src/main/java/id/cpnshots/app/model/Models.kt
++++ b/app/src/main/java/id/cpnshots/app/model/Models.kt
+@@ -3,11 +3,12 @@ package id.cpnshots.app.model
+ enum class AiProvider(
+     val id: String,
+     val displayName: String,
++    val shortName: String,
+     val keyHintUrl: String
+ ) {
+-    GEMINI("gemini", "Gemini AI", "aistudio.google.com/apikey"),
+-    GROQ("groq", "Groq (Gratis & Cepat)", "console.groq.com/keys"),
+-    OPENROUTER("openrouter", "OpenRouter (:free)", "openrouter.ai/keys");
++    GEMINI("gemini", "Gemini AI", "Gemini", "aistudio.google.com/apikey"),
++    GROQ("groq", "Groq (Gratis & Cepat)", "Groq", "console.groq.com/keys"),
++    OPENROUTER("openrouter", "OpenRouter (:free)", "OpenRouter", "openrouter.ai/keys");
+ 
+     companion object {
+         fun fromId(id: String): AiProvider {
+@@ -16,6 +17,9 @@ enum class AiProvider(
+     }
+ }
+ 
++/** Pasangan penyedia AI + API Key yang ikut dalam rotasi pembuatan soal. */
++data class ProviderKey(val provider: AiProvider, val apiKey: String)
++
+ enum class QuestionCategory(
+     val code: String,
+     val fullName: String,
+@@ -65,7 +69,13 @@ data class QuizProgress(
+     val savedAt: Long
+ )
+ 
+-data class GenProgress(val done: Int, val total: Int, val message: String, val model: String = "")
++data class GenProgress(
++    val done: Int,
++    val total: Int,
++    val message: String,
++    val model: String = "",
++    val provider: String = ""
++)
+ 
+ data class BatchData(
+     val batchNumber: Int,
+diff --git a/app/src/main/java/id/cpnshots/app/service/GenerationManager.kt b/app/src/main/java/id/cpnshots/app/service/GenerationManager.kt
+index c664910..4fe32fa 100644
+--- a/app/src/main/java/id/cpnshots/app/service/GenerationManager.kt
++++ b/app/src/main/java/id/cpnshots/app/service/GenerationManager.kt
+@@ -43,7 +43,8 @@ object GenerationManager {
+                 done = p.done,
+                 total = p.total,
+                 message = p.message,
+-                model = if (p.model.isNotEmpty()) p.model else it.model
++                model = if (p.model.isNotEmpty()) p.model else it.model,
++                provider = if (p.provider.isNotEmpty()) p.provider else it.provider
+             )
+         }
+     }
+diff --git a/app/src/main/java/id/cpnshots/app/service/GenerationService.kt b/app/src/main/java/id/cpnshots/app/service/GenerationService.kt
+index 93c011e..dae7c7b 100644
+--- a/app/src/main/java/id/cpnshots/app/service/GenerationService.kt
++++ b/app/src/main/java/id/cpnshots/app/service/GenerationService.kt
+@@ -71,14 +71,14 @@ class GenerationService : Service() {
+         )
+         val generator = QuestionGenerator(AiClient(config, resolver), resolver, repository, syllabus, config)
+ 
+-        val provider = repository.getSelectedProvider()
+-        val apiKey = repository.getApiKey(provider)
++        val providers = repository.getGenerationProviders()
++        val poolLabel = providers.joinToString(" + ") { it.provider.shortName }
+         val batches = repository.loadBatches()
+         val batchNumber = (batches.maxOfOrNull { it.batchNumber } ?: 0) + 1
+         val initialDone = repository.loadDraft(batchNumber)?.questions?.size ?: 0
+ 
+         acquireWakeLock()
+-        GenerationManager.begin(batchNumber, provider.displayName, initialDone, TOTAL)
++        GenerationManager.begin(batchNumber, poolLabel, initialDone, TOTAL)
+ 
+         var resultTitle = ""
+         var resultText = ""
+@@ -86,12 +86,11 @@ class GenerationService : Service() {
+         val job: Job = scope.launch {
+             try {
+                 val newBatch = generator.generateBatch(
+-                    provider = provider,
+-                    apiKey = apiKey,
++                    providers = providers,
+                     batchNumber = batchNumber,
+                     previousBatches = batches,
+                     verifyAnswers = repository.getVerifyAnswers(),
+-                    onProgress = { p -> onProgress(batchNumber, provider.displayName, p) }
++                    onProgress = { p -> onProgress(batchNumber, poolLabel, p) }
+                 )
+                 repository.appendBatch(newBatch)
+                 GenerationManager.end(null)
+@@ -124,8 +123,10 @@ class GenerationService : Service() {
+     private fun onProgress(batchNumber: Int, providerName: String, p: GenProgress) {
+         GenerationManager.progress(p)
+         val title = "Membuat Batch $batchNumber • ${p.done}/${p.total} soal"
+-        val modelLine = if (p.model.isNotEmpty()) "$providerName • ${p.model}" else providerName
+-        val text = modelLine + "\n" + p.message
++        val current = if (p.provider.isNotEmpty()) p.provider else providerName
++        val modelLine = if (p.model.isNotEmpty()) "$current • ${p.model}" else current
++        val pool = if (providerName.contains(" + ")) "Rotasi: $providerName\n" else ""
++        val text = modelLine + "\n" + pool + p.message
+         getSystemService(NotificationManager::class.java)
+             .notify(NOTIF_PROGRESS, progressNotification(title, text, p.done, p.total))
+     }
+diff --git a/app/src/main/java/id/cpnshots/app/ui/screens/HomeScreen.kt b/app/src/main/java/id/cpnshots/app/ui/screens/HomeScreen.kt
+index a561c45..8828389 100644
+--- a/app/src/main/java/id/cpnshots/app/ui/screens/HomeScreen.kt
++++ b/app/src/main/java/id/cpnshots/app/ui/screens/HomeScreen.kt
+@@ -27,7 +27,11 @@ import id.cpnshots.app.ui.theme.*
+ fun HomeScreen(
+     batches: List<BatchData>,
+     selectedProvider: AiProvider,
+-    apiKey: String,
++    keyReady: Boolean,
++    providerLabel: String,
++    rotateProviders: Boolean,
++    configuredCount: Int,
++    onRotateProvidersChange: (Boolean) -> Unit,
+     getKeyForProvider: (AiProvider) -> String,
+     gen: GenState,
+     showGenerationDialog: Boolean,
+@@ -58,7 +62,7 @@ fun HomeScreen(
+                 title = {
+                     Column {
+                         Text("CAT SKD CPNS HOTS", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+-                        Text("Ref: rekrutmencpns.id/materi • ${selectedProvider.displayName}", fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
++                        Text("Ref: rekrutmencpns.id/materi • $providerLabel", fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
+                     }
+                 },
+                 colors = TopAppBarDefaults.topAppBarColors(
+@@ -93,7 +97,7 @@ fun HomeScreen(
+                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AmberAccent)
+                             Spacer(Modifier.width(8.dp))
+                             Text(
+-                                "Pembuat Soal Online: ${selectedProvider.displayName}",
++                                "Pembuat Soal Online: $providerLabel",
+                                 color = Color.White,
+                                 fontWeight = FontWeight.Bold,
+                                 fontSize = 15.sp
+@@ -112,8 +116,12 @@ fun HomeScreen(
+                             shape = RoundedCornerShape(8.dp)
+                         ) {
+                             Text(
+-                                text = if (apiKey.isBlank()) "API Key ${selectedProvider.displayName}: Belum diatur (Ketuk ikon kunci)" else "API Key ${selectedProvider.displayName}: Tersimpan & Siap Online",
+-                                color = if (apiKey.isBlank()) AmberAccent else Color(0xFFB9F6CA),
++                                text = when {
++                                    !keyReady -> "API Key $providerLabel: Belum diatur (Ketuk ikon kunci)"
++                                    providerLabel.contains(" + ") -> "Rotasi aktif: $providerLabel (bergantian & saling cadangan)"
++                                    else -> "API Key $providerLabel: Tersimpan & Siap Online"
++                                },
++                                color = if (!keyReady) AmberAccent else Color(0xFFB9F6CA),
+                                 fontSize = 12.sp,
+                                 fontWeight = FontWeight.Medium,
+                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+@@ -167,7 +175,7 @@ fun HomeScreen(
+                             text = if (canCreateNext && draftDone > 0) {
+                                 "Draf tersimpan: $draftDone dari ${QuestionCategory.entries.sumOf { it.targetCount }} soal sudah jadi. Lanjutkan tanpa mengulang dari awal."
+                             } else if (canCreateNext) {
+-                                "Batch sebelumnya sudah selesai! Klik tombol di bawah agar ${selectedProvider.displayName} membuat 110 soal HOTS baru secara bertahap."
++                                "Batch sebelumnya sudah selesai! Klik tombol di bawah agar $providerLabel membuat 110 soal HOTS baru secara bertahap."
+                             } else {
+                                 "Terkunci: Selesaikan dan submit seluruh jawaban pada Batch ${batches.lastOrNull()?.batchNumber ?: 1} terlebih dahulu untuk membuka Batch $nextBatchNumber."
+                             },
+@@ -177,7 +185,7 @@ fun HomeScreen(
+                         Spacer(Modifier.height(12.dp))
+                         Button(
+                             onClick = {
+-                                if (apiKey.isBlank()) {
++                                if (!keyReady) {
+                                     showApiKeyDialog = true
+                                 } else {
+                                     onGenerateNextBatch()
+@@ -192,9 +200,9 @@ fun HomeScreen(
+                             Spacer(Modifier.width(8.dp))
+                             Text(
+                                 when {
+-                                    apiKey.isBlank() && canCreateNext -> "Atur API Key & Buat Batch $nextBatchNumber"
++                                    !keyReady && canCreateNext -> "Atur API Key & Buat Batch $nextBatchNumber"
+                                     draftDone > 0 -> "Lanjutkan Batch $nextBatchNumber ($draftDone/${QuestionCategory.entries.sumOf { it.targetCount }} soal)"
+-                                    else -> "Generate Batch $nextBatchNumber (${selectedProvider.displayName})"
++                                    else -> "Generate Batch $nextBatchNumber ($providerLabel)"
+                                 }
+                             )
+                         }
+@@ -223,7 +231,10 @@ fun HomeScreen(
+                                     dialogProvider = provider
+                                     tempKey = getKeyForProvider(provider)
+                                 },
+-                                label = { Text(provider.displayName, fontSize = 12.sp) }
++                                label = {
++                                    val filled = if (getKeyForProvider(provider).isNotBlank()) " ✓" else ""
++                                    Text(provider.displayName + filled, fontSize = 12.sp)
++                                }
+                             )
+                         }
+                     }
+@@ -239,6 +250,25 @@ fun HomeScreen(
+                         singleLine = true,
+                         modifier = Modifier.fillMaxWidth()
+                     )
++                    Row(
++                        verticalAlignment = Alignment.CenterVertically,
++                        modifier = Modifier.fillMaxWidth()
++                    ) {
++                        Column(modifier = Modifier.weight(1f)) {
++                            Text("Gantian antar penyedia", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextDark)
++                            Text(
++                                if (configuredCount >= 2) {
++                                    "$configuredCount API Key terisi. Soal dibuat bergantian antar penyedia; jika satu gagal/kuota habis, otomatis pindah ke yang lain. Verifikasi dilakukan oleh penyedia lain."
++                                } else {
++                                    "Isi API Key lebih dari satu penyedia (tanda ✓) agar pembuatan soal bergantian dan saling cadangan."
++                                },
++                                fontSize = 11.sp,
++                                color = TextMuted
++                            )
++                        }
++                        Spacer(Modifier.width(8.dp))
++                        Switch(checked = rotateProviders, onCheckedChange = onRotateProvidersChange)
++                    }
+                     Row(
+                         verticalAlignment = Alignment.CenterVertically,
+                         modifier = Modifier.fillMaxWidth()
+@@ -246,7 +276,7 @@ fun HomeScreen(
+                         Column(modifier = Modifier.weight(1f)) {
+                             Text("Verifikasi jawaban (AI kedua)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextDark)
+                             Text(
+-                                "AI kedua menjawab soal TWK/TIU tanpa melihat kunci; yang tidak cocok dibuang dan dibuat ulang. Lebih akurat, tapi sedikit lebih lama dan boros token.",
++                                "AI kedua menalar & menjawab soal (TWK/TIU/TKP) tanpa melihat kunci, dengan urutan opsi diacak; yang tidak cocok atau ambigu dibuang dan dibuat ulang. Lebih akurat, tapi lebih lama dan boros token.",
+                                 fontSize = 11.sp,
+                                 color = TextMuted
+                             )
+diff --git a/app/src/main/java/id/cpnshots/app/ui/screens/ReviewWrongScreen.kt b/app/src/main/java/id/cpnshots/app/ui/screens/ReviewWrongScreen.kt
+index 7bd7d49..0aa885d 100644
+--- a/app/src/main/java/id/cpnshots/app/ui/screens/ReviewWrongScreen.kt
++++ b/app/src/main/java/id/cpnshots/app/ui/screens/ReviewWrongScreen.kt
+@@ -189,6 +189,14 @@ private fun WrongQuestionCard(batch: BatchData, question: Question) {
+                     Text("Penjelasan:", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = NavyPrimary)
+                     Spacer(Modifier.height(4.dp))
+                     Text(question.explanation, fontSize = 13.sp, lineHeight = 19.sp, color = TextDark)
++                    if (bestOption != null) {
++                        Spacer(Modifier.height(6.dp))
++                        Text(
++                            "Kunci yang dipakai penilaian: ${bestOption.label}",
++                            fontSize = 11.sp,
++                            color = TextMuted
++                        )
++                    }
+                 }
+             }
+         }
