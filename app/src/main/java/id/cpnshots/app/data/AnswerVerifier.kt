@@ -39,6 +39,7 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
         generatorProvider: AiProvider,
         generatorModel: String,
         gate: (AiProvider) -> Semaphore,
+        onQuotaExhausted: (AiProvider) -> Unit,
         onStatus: (String) -> Unit
     ): VerifyResult {
         if (questions.isEmpty()) return VerifyResult(emptyList(), 0, 0, 0, "")
@@ -60,6 +61,7 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
                     )
                 }
             } catch (e: AiException) {
+                if (e.quota) onQuotaExhausted(c.provider)
                 onStatus("Verifikasi via ${c.provider.shortName} gagal (${e.message?.take(50)}), coba penyedia lain")
                 continue
             }

@@ -1,0 +1,424 @@
+diff --git a/README.md b/README.md
+index 1285bf7..a4e0155 100644
+--- a/README.md
++++ b/README.md
+@@ -49,4 +49,6 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
+ - **Penalaran sebelum kunci**: AI wajib menulis penalaran singkat (`w`) *sebelum* menentukan kunci (`a`/`k`), bukan menebak kunci lalu membuat pembahasan yang membenarkannya. Pembahasan diakhiri penanda `Jawaban: X` (TWK/TIU) atau `Terbaik: X; Terburuk: Y` (TKP).
+ - **Cek konsistensi pembahasan**: bila pembahasan menunjuk opsi berbeda dari kunci, soal dibuang dan dibuat ulang. Penanda dibuang dari teks yang ditampilkan.
+ - **Verifikasi lebih ketat**: penjawab independen menalar dulu, urutan opsi diacak (menghapus bias posisi), boleh menjawab `-1` untuk soal ambigu/tanpa jawaban pasti (dibuang), dan TKP ikut diverifikasi (`verifyTkp`, `tkpMinScore` di `model_config.json`).
++- **Tiga penyedia baru**: Mistral (paket Experiment gratis), Z.AI (hanya model Flash yang gratis; `discover:false` agar model berbayar tidak ikut terpakai; thinking dimatikan lewat `extraBody`), dan NVIDIA NIM (cadangan, ±40 RPM). Semuanya memakai format API OpenAI-compatible dan diatur di `assets/model_config.json`.
++- **Istirahatkan penyedia saat kuota habis**: respons kuota harian/saldo habis (429 "per day", 402, "insufficient balance") membuat penyedia itu dilewati untuk sisa sesi, tidak dicoba lagi di tiap potongan. Penyedia terakhir tidak pernah dikeluarkan. Tekan Lanjutkan setelah kuota reset untuk mencoba semuanya lagi.
+ - **Rotasi penyedia**: bila beberapa API Key terisi (ditandai ✓ di dialog kunci), potongan soal dibuat bergantian Gemini/Groq/OpenRouter. Penyedia yang gagal, kuota habis, atau key-nya ditolak otomatis digantikan penyedia lain. Verifikasi diutamakan oleh penyedia *lain* daripada pembuat soal. Saklar **Gantian antar penyedia** ada di dialog kunci.
+diff --git a/app/src/main/assets/model_config.json b/app/src/main/assets/model_config.json
+index 0ca0db2..c13c63e 100644
+--- a/app/src/main/assets/model_config.json
++++ b/app/src/main/assets/model_config.json
+@@ -121,6 +121,131 @@
+         "X-Title": "CAT SKD CPNS HOTS"
+       },
+       "parallel": 2
++    },
++    "mistral": {
++      "baseUrl": "https://api.mistral.ai/v1",
++      "preferOrder": [
++        "large-latest",
++        "medium-latest",
++        "small-latest",
++        "large",
++        "medium",
++        "small"
++      ],
++      "exclude": [
++        "embed",
++        "moderation",
++        "ocr",
++        "transcribe",
++        "voxtral",
++        "codestral",
++        "devstral",
++        "ministral",
++        "pixtral",
++        "saba"
++      ],
++      "deprioritize": [
++        "preview"
++      ],
++      "maxCandidates": 4,
++      "seedModels": [
++        "mistral-large-latest",
++        "mistral-medium-latest",
++        "mistral-small-latest"
++      ],
++      "headers": {},
++      "parallel": 2
++    },
++    "zai": {
++      "baseUrl": "https://api.z.ai/api/paas/v4",
++      "preferOrder": [
++        "4.7",
++        "4.5"
++      ],
++      "exclude": [],
++      "deprioritize": [],
++      "maxCandidates": 2,
++      "discover": false,
++      "seedModels": [
++        "glm-4.7-flash",
++        "glm-4.5-flash"
++      ],
++      "extraBody": {
++        "thinking": {
++          "type": "disabled"
++        }
++      },
++      "headers": {},
++      "parallel": 1
++    },
++    "nvidia": {
++      "baseUrl": "https://integrate.api.nvidia.com/v1",
++      "preferOrder": [
++        "llama-3.3-70b",
++        "nemotron",
++        "gpt-oss",
++        "qwen3",
++        "deepseek-v3",
++        "mistral-large",
++        "llama-3.1-70b",
++        "glm",
++        "kimi",
++        "llama-3.1-8b"
++      ],
++      "exclude": [
++        "embed",
++        "rerank",
++        "reward",
++        "guard",
++        "safety",
++        "vision",
++        "vlm",
++        "vila",
++        "neva",
++        "clip",
++        "parse",
++        "ocr",
++        "retriever",
++        "riva",
++        "translate",
++        "paligemma",
++        "kosmos",
++        "fuyu",
++        "deplot",
++        "steerlm",
++        "starcoder",
++        "coder",
++        "code",
++        "cosmos",
++        "genmol",
++        "diffusion",
++        "flux",
++        "stable",
++        "audio",
++        "speech",
++        "asr",
++        "tts",
++        "bge",
++        "arctic",
++        "gliner",
++        "nemoguard"
++      ],
++      "deprioritize": [
++        "preview",
++        "thinking",
++        "r1",
++        "reasoner",
++        "exp",
++        "ultra"
++      ],
++      "maxCandidates": 6,
++      "seedModels": [
++        "meta/llama-3.3-70b-instruct",
++        "meta/llama-3.1-70b-instruct",
++        "nvidia/llama-3.3-nemotron-super-49b-v1"
++      ],
++      "headers": {},
++      "parallel": 2
+     }
+   }
+ }
+diff --git a/app/src/main/java/id/cpnshots/app/data/AiClient.kt b/app/src/main/java/id/cpnshots/app/data/AiClient.kt
+index 10a5960..474f403 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AiClient.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AiClient.kt
+@@ -14,12 +14,17 @@ import java.util.concurrent.ConcurrentHashMap
+ import kotlin.random.Random
+ 
+ /** [fatal] = masalah yang tidak akan hilang dengan mencoba lagi (API Key salah, tanpa internet). */
+-class AiException(message: String, val fatal: Boolean = false) : Exception(message)
++class AiException(
++    message: String,
++    val fatal: Boolean = false,
++    /** true = kuota/saldo gratis penyedia ini habis; penyedia diistirahatkan dari rotasi sampai sesi selesai. */
++    val quota: Boolean = false
++) : Exception(message)
+ 
+ data class AiResult(val text: String, val model: String)
+ 
+ /**
+- * Klien AI tunggal untuk Gemini / Groq / OpenRouter:
++ * Klien AI tunggal untuk Gemini / Groq / OpenRouter / Mistral / Z.AI / NVIDIA:
+  * - model dipilih otomatis oleh [ModelResolver]
+  * - 503/429/5xx: retry singkat dengan exponential backoff + jitter, lalu cepat pindah model
+  * - timeout permintaan: model dianggap lambat dan langsung dilewati (tidak diulang)
+@@ -96,7 +101,8 @@ class AiClient(
+ 
+         val name = provider.displayName
+         throw AiException(
+-            when {
++            quota = sawQuota && !sawBusy,
++            message = when {
+                 sawBusy -> "Server $name sedang sibuk atau lambat. Progres sudah tersimpan, tekan Lanjutkan beberapa menit lagi."
+                 sawQuota -> "Kuota $name habis untuk saat ini. Progres tersimpan; coba lagi nanti atau ganti penyedia AI lewat ikon kunci."
+                 sawGone -> "Tidak ada model $name yang tersedia untuk API Key ini. Coba ganti penyedia AI lewat ikon kunci."
+@@ -166,7 +172,8 @@ class AiClient(
+                         continue
+                     }
+                     if (provider != AiProvider.GEMINI && useJsonMode &&
+-                        (low.contains("response_format") || low.contains("json"))
++                        listOf("response_format", "json", "extra inputs", "not permitted", "unsupported", "unrecognized")
++                            .any { low.contains(it) }
+                     ) {
+                         useJsonMode = false
+                         jsonModeRejected.add(model)
+@@ -179,8 +186,12 @@ class AiClient(
+                     return Attempt.Skip(Kind.OTHER)
+                 }
+                 401 -> return Attempt.Fatal("API Key ${provider.displayName} ditolak (401). Periksa kembali lewat ikon kunci.")
++                402 -> { // saldo/kredit habis
++                    resolver.markBusy(provider, model)
++                    return Attempt.Skip(Kind.QUOTA)
++                }
+                 403 -> {
+-                    if (provider == AiProvider.OPENROUTER) {
++                    if (provider == AiProvider.OPENROUTER || provider == AiProvider.NVIDIA) {
+                         resolver.markBusy(provider, model)
+                         return Attempt.Skip(Kind.OTHER)
+                     }
+@@ -191,7 +202,11 @@ class AiClient(
+                     return Attempt.Skip(Kind.GONE)
+                 }
+                 429 -> {
+-                    if (low.contains("perday") || low.contains("per day") || low.contains("per-day") || low.contains("daily")) {
++                    if (listOf(
++                            "perday", "per day", "per-day", "daily",
++                            "insufficient balance", "no resource package", "insufficient credit", "out of credit"
++                        ).any { low.contains(it) }
++                    ) {
+                         resolver.markBusy(provider, model)
+                         return Attempt.Skip(Kind.QUOTA)
+                     }
+@@ -281,6 +296,11 @@ class AiClient(
+                 put("temperature", config.temperature)
+                 put("max_tokens", maxTokens)
+                 if (jsonMode) put("response_format", JSONObject().put("type", "json_object"))
++                if (pc.extraBody != "{}") {
++                    val extra = JSONObject(pc.extraBody)
++                    val ek = extra.keys()
++                    while (ek.hasNext()) { val k = ek.next(); put(k, extra.get(k)) }
++                }
+                 put(
+                     "messages",
+                     JSONArray()
+@@ -313,7 +333,10 @@ class AiClient(
+                 sb.toString()
+             } else {
+                 val msg = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message") ?: return ""
++                // Beberapa model penalar (DeepSeek-R1, dll) menyisipkan <think>...</think> di dalam content.
+                 if (msg.isNull("content")) "" else msg.optString("content", "")
++                    .replace(Regex("(?s)<think>.*?</think>"), "")
++                    .replace(Regex("(?s)^.*?</think>"), "")
+             }
+         } catch (_: Exception) {
+             ""
+diff --git a/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt b/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt
+index f89883d..df827b0 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt
+@@ -39,6 +39,7 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
+         generatorProvider: AiProvider,
+         generatorModel: String,
+         gate: (AiProvider) -> Semaphore,
++        onQuotaExhausted: (AiProvider) -> Unit,
+         onStatus: (String) -> Unit
+     ): VerifyResult {
+         if (questions.isEmpty()) return VerifyResult(emptyList(), 0, 0, 0, "")
+@@ -60,6 +61,7 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
+                     )
+                 }
+             } catch (e: AiException) {
++                if (e.quota) onQuotaExhausted(c.provider)
+                 onStatus("Verifikasi via ${c.provider.shortName} gagal (${e.message?.take(50)}), coba penyedia lain")
+                 continue
+             }
+diff --git a/app/src/main/java/id/cpnshots/app/data/AppConfig.kt b/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
+index 520750e..d4d4e2a 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
+@@ -15,7 +15,11 @@ data class ProviderConfig(
+     val maxCandidates: Int,
+     val seedModels: List<String>,
+     val headers: Map<String, String>,
+-    val parallel: Int
++    val parallel: Int,
++    /** false = jangan ambil daftar model dari API, pakai seedModels saja (mis. Z.AI: hanya model Flash yang gratis). */
++    val discover: Boolean,
++    /** Field JSON tambahan pada body permintaan (mis. {"thinking":{"type":"disabled"}}). */
++    val extraBody: String
+ )
+ 
+ data class AppConfig(
+@@ -71,7 +75,9 @@ data class AppConfig(
+                     maxCandidates = p.optInt("maxCandidates", 5),
+                     seedModels = p.optJSONArray("seedModels").toStringList(),
+                     headers = headers,
+-                    parallel = p.optInt("parallel", 2).coerceIn(1, 6)
++                    parallel = p.optInt("parallel", 2).coerceIn(1, 6),
++                    discover = p.optBoolean("discover", true),
++                    extraBody = p.optJSONObject("extraBody")?.toString() ?: "{}"
+                 )
+             }
+             return AppConfig(
+diff --git a/app/src/main/java/id/cpnshots/app/data/BatchRepository.kt b/app/src/main/java/id/cpnshots/app/data/BatchRepository.kt
+index e9f3688..ce627f8 100644
+--- a/app/src/main/java/id/cpnshots/app/data/BatchRepository.kt
++++ b/app/src/main/java/id/cpnshots/app/data/BatchRepository.kt
+@@ -69,6 +69,9 @@ class BatchRepository(private val context: Context) {
+         AiProvider.GEMINI -> "gemini_api_key"
+         AiProvider.GROQ -> "groq_api_key"
+         AiProvider.OPENROUTER -> "openrouter_api_key"
++        AiProvider.MISTRAL -> "mistral_api_key"
++        AiProvider.ZAI -> "zai_api_key"
++        AiProvider.NVIDIA -> "nvidia_api_key"
+     }
+ 
+     // ---------- Batch ----------
+diff --git a/app/src/main/java/id/cpnshots/app/data/ModelResolver.kt b/app/src/main/java/id/cpnshots/app/data/ModelResolver.kt
+index eeed21c..f6fcea8 100644
+--- a/app/src/main/java/id/cpnshots/app/data/ModelResolver.kt
++++ b/app/src/main/java/id/cpnshots/app/data/ModelResolver.kt
+@@ -27,7 +27,7 @@ class ModelResolver(
+ 
+     suspend fun candidates(provider: AiProvider, apiKey: String, forceRefresh: Boolean = false): List<String> {
+         val pc = config.providers[provider.id] ?: return emptyList()
+-        val cached = if (forceRefresh) null else readCache(provider, allowStale = false)
++        val cached = if (forceRefresh || !pc.discover) null else readCache(provider, allowStale = false)
+         val ranked: List<String> = cached ?: fetchOrFallback(provider, pc, apiKey)
+ 
+         val good = prefs.getString("good_${provider.id}", null)
+@@ -66,6 +66,7 @@ class ModelResolver(
+     }
+ 
+     private suspend fun fetchOrFallback(provider: AiProvider, pc: ProviderConfig, apiKey: String): List<String> {
++        if (!pc.discover) return pc.seedModels
+         val discovered: List<String>? = try {
+             rank(discover(provider, pc, apiKey), pc).takeIf { it.isNotEmpty() }
+         } catch (e: CancellationException) {
+@@ -86,8 +87,9 @@ class ModelResolver(
+         val key = apiKey.trim()
+         val ids = when (provider) {
+             AiProvider.GEMINI -> discoverGemini(pc, key)
+-            AiProvider.GROQ -> discoverOpenAi(pc, key, freeOnly = false)
+             AiProvider.OPENROUTER -> discoverOpenAi(pc, key, freeOnly = true)
++            AiProvider.GROQ, AiProvider.MISTRAL, AiProvider.NVIDIA -> discoverOpenAi(pc, key, freeOnly = false)
++            AiProvider.ZAI -> pc.seedModels // tanpa discovery: model berbayar bisa terdaftar dan menimbulkan biaya
+         }
+         return ids.filter { id ->
+             val low = id.lowercase()
+@@ -132,6 +134,9 @@ class ModelResolver(
+             if (id.isBlank()) continue
+             if (m.has("active") && !m.optBoolean("active", true)) continue
+             if (freeOnly && !id.endsWith(":free")) continue
++            // Mistral: lewati model yang bukan untuk chat completion (embedding, OCR, moderasi, dll).
++            val caps = m.optJSONObject("capabilities")
++            if (caps != null && caps.has("completion_chat") && !caps.optBoolean("completion_chat", true)) continue
+             val ctx = m.optInt("context_length", 0)
+             if (ctx in 1..15_999) continue
+             val outputs = m.optJSONObject("architecture")?.optJSONArray("output_modalities")
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+index 96875f7..e1c8a94 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+@@ -89,6 +89,17 @@ class QuestionGenerator(
+ 
+         fun report(msg: String) = onProgress(GenProgress(done(), total, msg, currentModel, currentProvider))
+ 
++        /**
++         * Istirahatkan penyedia yang kuotanya habis / key-nya ditolak: dilewati untuk sisa sesi ini,
++         * tanpa dicoba lagi di tiap potongan. Penyedia terakhir yang tersisa tidak pernah dikeluarkan.
++         * Tekan Lanjutkan nanti (kuota harian sudah reset) dan semua penyedia dicoba lagi.
++         */
++        fun bench(p: AiProvider, reason: String) {
++            if (alive.none { it.provider == p } || alive.map { it.provider }.distinct().size <= 1) return
++            alive.removeAll { it.provider == p }
++            report("${p.shortName} diistirahatkan: $reason")
++        }
++
+         fun buildChunks(): List<Chunk> {
+             val out = mutableListOf<Chunk>()
+             for (cat in QuestionCategory.entries) {
+@@ -147,8 +158,9 @@ class QuestionGenerator(
+                     lastError = e
+                     if (e.fatal) {
+                         if (alive.size <= 1) throw e
+-                        alive.remove(pk) // key salah/ditolak: keluarkan dari rotasi, lanjut penyedia lain
+-                        report("$pName dilewati: ${e.message?.take(70)}")
++                        bench(pk.provider, "key ditolak / tidak dapat dipakai")
++                    } else if (e.quota) {
++                        bench(pk.provider, "kuota gratis habis, lanjut penyedia lain")
+                     } else if (alive.size > 1) {
+                         report("${cat.code}: $pName gagal, pindah ke penyedia lain")
+                     }
+@@ -180,6 +192,7 @@ class QuestionGenerator(
+                         generatorProvider = pk.provider,
+                         generatorModel = result.model,
+                         gate = { semaphores.getValue(it) },
++                        onQuotaExhausted = { bench(it, "kuota gratis habis") },
+                         onStatus = { msg -> report("${cat.code}: $msg") }
+                     )
+                     accepted = v.kept
+diff --git a/app/src/main/java/id/cpnshots/app/model/Models.kt b/app/src/main/java/id/cpnshots/app/model/Models.kt
+index 2d49871..5dd88ef 100644
+--- a/app/src/main/java/id/cpnshots/app/model/Models.kt
++++ b/app/src/main/java/id/cpnshots/app/model/Models.kt
+@@ -4,11 +4,16 @@ enum class AiProvider(
+     val id: String,
+     val displayName: String,
+     val shortName: String,
+-    val keyHintUrl: String
++    val keyHintUrl: String,
++    /** Catatan singkat yang ditampilkan di dialog API Key (syarat/batas kuota gratis). */
++    val note: String = ""
+ ) {
+     GEMINI("gemini", "Gemini AI", "Gemini", "aistudio.google.com/apikey"),
+     GROQ("groq", "Groq (Gratis & Cepat)", "Groq", "console.groq.com/keys"),
+-    OPENROUTER("openrouter", "OpenRouter (:free)", "OpenRouter", "openrouter.ai/keys");
++    OPENROUTER("openrouter", "OpenRouter (:free)", "OpenRouter", "openrouter.ai/keys", "Kuota gratis kecil (sekitar 50 permintaan/hari tanpa top-up kredit)."),
++    MISTRAL("mistral", "Mistral (Gratis)", "Mistral", "console.mistral.ai/api-keys", "Paket Experiment gratis: perlu verifikasi nomor HP dan persetujuan data dipakai melatih model. Batas persisnya ada di konsol Mistral."),
++    ZAI("zai", "Z.AI GLM (Gratis)", "Z.AI", "z.ai/manage-apikey/apikey-list", "Hanya model Flash (glm-4.7-flash, glm-4.5-flash) yang gratis; dipakai 1 permintaan sekaligus. Batas persisnya hanya terlihat di konsol Z.AI."),
++    NVIDIA("nvidia", "NVIDIA NIM (Gratis)", "NVIDIA", "build.nvidia.com/settings", "Untuk pengembangan/belajar, batas sekitar 40 permintaan/menit; kredit gratis bisa habis. Cocok sebagai cadangan.");
+ 
+     companion object {
+         fun fromId(id: String): AiProvider {
+diff --git a/app/src/main/java/id/cpnshots/app/ui/screens/HomeScreen.kt b/app/src/main/java/id/cpnshots/app/ui/screens/HomeScreen.kt
+index 8828389..84e9ed2 100644
+--- a/app/src/main/java/id/cpnshots/app/ui/screens/HomeScreen.kt
++++ b/app/src/main/java/id/cpnshots/app/ui/screens/HomeScreen.kt
+@@ -243,6 +243,9 @@ fun HomeScreen(
+                         fontSize = 12.sp,
+                         color = BlueSecondary
+                     )
++                    if (dialogProvider.note.isNotBlank()) {
++                        Text(dialogProvider.note, fontSize = 11.sp, color = TextMuted)
++                    }
+                     OutlinedTextField(
+                         value = tempKey,
+                         onValueChange = { tempKey = it },

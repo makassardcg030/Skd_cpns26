@@ -15,7 +15,11 @@ data class ProviderConfig(
     val maxCandidates: Int,
     val seedModels: List<String>,
     val headers: Map<String, String>,
-    val parallel: Int
+    val parallel: Int,
+    /** false = jangan ambil daftar model dari API, pakai seedModels saja (mis. Z.AI: hanya model Flash yang gratis). */
+    val discover: Boolean,
+    /** Field JSON tambahan pada body permintaan (mis. {"thinking":{"type":"disabled"}}). */
+    val extraBody: String
 )
 
 data class AppConfig(
@@ -71,7 +75,9 @@ data class AppConfig(
                     maxCandidates = p.optInt("maxCandidates", 5),
                     seedModels = p.optJSONArray("seedModels").toStringList(),
                     headers = headers,
-                    parallel = p.optInt("parallel", 2).coerceIn(1, 6)
+                    parallel = p.optInt("parallel", 2).coerceIn(1, 6),
+                    discover = p.optBoolean("discover", true),
+                    extraBody = p.optJSONObject("extraBody")?.toString() ?: "{}"
                 )
             }
             return AppConfig(

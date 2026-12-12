@@ -243,6 +243,9 @@ fun HomeScreen(
                         fontSize = 12.sp,
                         color = BlueSecondary
                     )
+                    if (dialogProvider.note.isNotBlank()) {
+                        Text(dialogProvider.note, fontSize = 11.sp, color = TextMuted)
+                    }
                     OutlinedTextField(
                         value = tempKey,
                         onValueChange = { tempKey = it },

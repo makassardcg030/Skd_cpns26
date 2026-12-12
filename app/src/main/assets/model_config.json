@@ -121,6 +121,131 @@
         "X-Title": "CAT SKD CPNS HOTS"
       },
       "parallel": 2
+    },
+    "mistral": {
+      "baseUrl": "https://api.mistral.ai/v1",
+      "preferOrder": [
+        "large-latest",
+        "medium-latest",
+        "small-latest",
+        "large",
+        "medium",
+        "small"
+      ],
+      "exclude": [
+        "embed",
+        "moderation",
+        "ocr",
+        "transcribe",
+        "voxtral",
+        "codestral",
+        "devstral",
+        "ministral",
+        "pixtral",
+        "saba"
+      ],
+      "deprioritize": [
+        "preview"
+      ],
+      "maxCandidates": 4,
+      "seedModels": [
+        "mistral-large-latest",
+        "mistral-medium-latest",
+        "mistral-small-latest"
+      ],
+      "headers": {},
+      "parallel": 2
+    },
+    "zai": {
+      "baseUrl": "https://api.z.ai/api/paas/v4",
+      "preferOrder": [
+        "4.7",
+        "4.5"
+      ],
+      "exclude": [],
+      "deprioritize": [],
+      "maxCandidates": 2,
+      "discover": false,
+      "seedModels": [
+        "glm-4.7-flash",
+        "glm-4.5-flash"
+      ],
+      "extraBody": {
+        "thinking": {
+          "type": "disabled"
+        }
+      },
+      "headers": {},
+      "parallel": 1
+    },
+    "nvidia": {
+      "baseUrl": "https://integrate.api.nvidia.com/v1",
+      "preferOrder": [
+        "llama-3.3-70b",
+        "nemotron",
+        "gpt-oss",
+        "qwen3",
+        "deepseek-v3",
+        "mistral-large",
+        "llama-3.1-70b",
+        "glm",
+        "kimi",
+        "llama-3.1-8b"
+      ],
+      "exclude": [
+        "embed",
+        "rerank",
+        "reward",
+        "guard",
+        "safety",
+        "vision",
+        "vlm",
+        "vila",
+        "neva",
+        "clip",
+        "parse",
+        "ocr",
+        "retriever",
+        "riva",
+        "translate",
+        "paligemma",
+        "kosmos",
+        "fuyu",
+        "deplot",
+        "steerlm",
+        "starcoder",
+        "coder",
+        "code",
+        "cosmos",
+        "genmol",
+        "diffusion",
+        "flux",
+        "stable",
+        "audio",
+        "speech",
+        "asr",
+        "tts",
+        "bge",
+        "arctic",
+        "gliner",
+        "nemoguard"
+      ],
+      "deprioritize": [
+        "preview",
+        "thinking",
+        "r1",
+        "reasoner",
+        "exp",
+        "ultra"
+      ],
+      "maxCandidates": 6,
+      "seedModels": [
+        "meta/llama-3.3-70b-instruct",
+        "meta/llama-3.1-70b-instruct",
+        "nvidia/llama-3.3-nemotron-super-49b-v1"
+      ],
+      "headers": {},
+      "parallel": 2
     }
   }
 }

@@ -27,7 +27,7 @@ class ModelResolver(
 
     suspend fun candidates(provider: AiProvider, apiKey: String, forceRefresh: Boolean = false): List<String> {
         val pc = config.providers[provider.id] ?: return emptyList()
-        val cached = if (forceRefresh) null else readCache(provider, allowStale = false)
+        val cached = if (forceRefresh || !pc.discover) null else readCache(provider, allowStale = false)
         val ranked: List<String> = cached ?: fetchOrFallback(provider, pc, apiKey)
 
         val good = prefs.getString("good_${provider.id}", null)
@@ -66,6 +66,7 @@ class ModelResolver(
     }
 
     private suspend fun fetchOrFallback(provider: AiProvider, pc: ProviderConfig, apiKey: String): List<String> {
+        if (!pc.discover) return pc.seedModels
         val discovered: List<String>? = try {
             rank(discover(provider, pc, apiKey), pc).takeIf { it.isNotEmpty() }
         } catch (e: CancellationException) {
@@ -86,8 +87,9 @@ class ModelResolver(
         val key = apiKey.trim()
         val ids = when (provider) {
             AiProvider.GEMINI -> discoverGemini(pc, key)
-            AiProvider.GROQ -> discoverOpenAi(pc, key, freeOnly = false)
             AiProvider.OPENROUTER -> discoverOpenAi(pc, key, freeOnly = true)
+            AiProvider.GROQ, AiProvider.MISTRAL, AiProvider.NVIDIA -> discoverOpenAi(pc, key, freeOnly = false)
+            AiProvider.ZAI -> pc.seedModels // tanpa discovery: model berbayar bisa terdaftar dan menimbulkan biaya
         }
         return ids.filter { id ->
             val low = id.lowercase()
@@ -132,6 +134,9 @@ class ModelResolver(
             if (id.isBlank()) continue
             if (m.has("active") && !m.optBoolean("active", true)) continue
             if (freeOnly && !id.endsWith(":free")) continue
+            // Mistral: lewati model yang bukan untuk chat completion (embedding, OCR, moderasi, dll).
+            val caps = m.optJSONObject("capabilities")
+            if (caps != null && caps.has("completion_chat") && !caps.optBoolean("completion_chat", true)) continue
             val ctx = m.optInt("context_length", 0)
             if (ctx in 1..15_999) continue
             val outputs = m.optJSONObject("architecture")?.optJSONArray("output_modalities")

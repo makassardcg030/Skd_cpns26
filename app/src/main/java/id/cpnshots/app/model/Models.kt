@@ -4,11 +4,16 @@ enum class AiProvider(
     val id: String,
     val displayName: String,
     val shortName: String,
-    val keyHintUrl: String
+    val keyHintUrl: String,
+    /** Catatan singkat yang ditampilkan di dialog API Key (syarat/batas kuota gratis). */
+    val note: String = ""
 ) {
     GEMINI("gemini", "Gemini AI", "Gemini", "aistudio.google.com/apikey"),
     GROQ("groq", "Groq (Gratis & Cepat)", "Groq", "console.groq.com/keys"),
-    OPENROUTER("openrouter", "OpenRouter (:free)", "OpenRouter", "openrouter.ai/keys");
+    OPENROUTER("openrouter", "OpenRouter (:free)", "OpenRouter", "openrouter.ai/keys", "Kuota gratis kecil (sekitar 50 permintaan/hari tanpa top-up kredit)."),
+    MISTRAL("mistral", "Mistral (Gratis)", "Mistral", "console.mistral.ai/api-keys", "Paket Experiment gratis: perlu verifikasi nomor HP dan persetujuan data dipakai melatih model. Batas persisnya ada di konsol Mistral."),
+    ZAI("zai", "Z.AI GLM (Gratis)", "Z.AI", "z.ai/manage-apikey/apikey-list", "Hanya model Flash (glm-4.7-flash, glm-4.5-flash) yang gratis; dipakai 1 permintaan sekaligus. Batas persisnya hanya terlihat di konsol Z.AI."),
+    NVIDIA("nvidia", "NVIDIA NIM (Gratis)", "NVIDIA", "build.nvidia.com/settings", "Untuk pengembangan/belajar, batas sekitar 40 permintaan/menit; kredit gratis bisa habis. Cocok sebagai cadangan.");
 
     companion object {
         fun fromId(id: String): AiProvider {

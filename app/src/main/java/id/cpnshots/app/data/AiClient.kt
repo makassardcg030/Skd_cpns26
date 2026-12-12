@@ -14,12 +14,17 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
 /** [fatal] = masalah yang tidak akan hilang dengan mencoba lagi (API Key salah, tanpa internet). */
-class AiException(message: String, val fatal: Boolean = false) : Exception(message)
+class AiException(
+    message: String,
+    val fatal: Boolean = false,
+    /** true = kuota/saldo gratis penyedia ini habis; penyedia diistirahatkan dari rotasi sampai sesi selesai. */
+    val quota: Boolean = false
+) : Exception(message)
 
 data class AiResult(val text: String, val model: String)
 
 /**
- * Klien AI tunggal untuk Gemini / Groq / OpenRouter:
+ * Klien AI tunggal untuk Gemini / Groq / OpenRouter / Mistral / Z.AI / NVIDIA:
  * - model dipilih otomatis oleh [ModelResolver]
  * - 503/429/5xx: retry singkat dengan exponential backoff + jitter, lalu cepat pindah model
  * - timeout permintaan: model dianggap lambat dan langsung dilewati (tidak diulang)
@@ -96,7 +101,8 @@ class AiClient(
 
         val name = provider.displayName
         throw AiException(
-            when {
+            quota = sawQuota && !sawBusy,
+            message = when {
                 sawBusy -> "Server $name sedang sibuk atau lambat. Progres sudah tersimpan, tekan Lanjutkan beberapa menit lagi."
                 sawQuota -> "Kuota $name habis untuk saat ini. Progres tersimpan; coba lagi nanti atau ganti penyedia AI lewat ikon kunci."
                 sawGone -> "Tidak ada model $name yang tersedia untuk API Key ini. Coba ganti penyedia AI lewat ikon kunci."
@@ -166,7 +172,8 @@ class AiClient(
                         continue
                     }
                     if (provider != AiProvider.GEMINI && useJsonMode &&
-                        (low.contains("response_format") || low.contains("json"))
+                        listOf("response_format", "json", "extra inputs", "not permitted", "unsupported", "unrecognized")
+                            .any { low.contains(it) }
                     ) {
                         useJsonMode = false
                         jsonModeRejected.add(model)
@@ -179,8 +186,12 @@ class AiClient(
                     return Attempt.Skip(Kind.OTHER)
                 }
                 401 -> return Attempt.Fatal("API Key ${provider.displayName} ditolak (401). Periksa kembali lewat ikon kunci.")
+                402 -> { // saldo/kredit habis
+                    resolver.markBusy(provider, model)
+                    return Attempt.Skip(Kind.QUOTA)
+                }
                 403 -> {
-                    if (provider == AiProvider.OPENROUTER) {
+                    if (provider == AiProvider.OPENROUTER || provider == AiProvider.NVIDIA) {
                         resolver.markBusy(provider, model)
                         return Attempt.Skip(Kind.OTHER)
                     }
@@ -191,7 +202,11 @@ class AiClient(
                     return Attempt.Skip(Kind.GONE)
                 }
                 429 -> {
-                    if (low.contains("perday") || low.contains("per day") || low.contains("per-day") || low.contains("daily")) {
+                    if (listOf(
+                            "perday", "per day", "per-day", "daily",
+                            "insufficient balance", "no resource package", "insufficient credit", "out of credit"
+                        ).any { low.contains(it) }
+                    ) {
                         resolver.markBusy(provider, model)
                         return Attempt.Skip(Kind.QUOTA)
                     }
@@ -281,6 +296,11 @@ class AiClient(
                 put("temperature", config.temperature)
                 put("max_tokens", maxTokens)
                 if (jsonMode) put("response_format", JSONObject().put("type", "json_object"))
+                if (pc.extraBody != "{}") {
+                    val extra = JSONObject(pc.extraBody)
+                    val ek = extra.keys()
+                    while (ek.hasNext()) { val k = ek.next(); put(k, extra.get(k)) }
+                }
                 put(
                     "messages",
                     JSONArray()
@@ -313,7 +333,10 @@ class AiClient(
                 sb.toString()
             } else {
                 val msg = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message") ?: return ""
+                // Beberapa model penalar (DeepSeek-R1, dll) menyisipkan <think>...</think> di dalam content.
                 if (msg.isNull("content")) "" else msg.optString("content", "")
+                    .replace(Regex("(?s)<think>.*?</think>"), "")
+                    .replace(Regex("(?s)^.*?</think>"), "")
             }
         } catch (_: Exception) {
             ""

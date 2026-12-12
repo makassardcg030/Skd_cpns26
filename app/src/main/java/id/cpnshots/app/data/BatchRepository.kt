@@ -69,6 +69,9 @@ class BatchRepository(private val context: Context) {
         AiProvider.GEMINI -> "gemini_api_key"
         AiProvider.GROQ -> "groq_api_key"
         AiProvider.OPENROUTER -> "openrouter_api_key"
+        AiProvider.MISTRAL -> "mistral_api_key"
+        AiProvider.ZAI -> "zai_api_key"
+        AiProvider.NVIDIA -> "nvidia_api_key"
     }
 
     // ---------- Batch ----------

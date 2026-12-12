@@ -89,6 +89,17 @@ class QuestionGenerator(
 
         fun report(msg: String) = onProgress(GenProgress(done(), total, msg, currentModel, currentProvider))
 
+        /**
+         * Istirahatkan penyedia yang kuotanya habis / key-nya ditolak: dilewati untuk sisa sesi ini,
+         * tanpa dicoba lagi di tiap potongan. Penyedia terakhir yang tersisa tidak pernah dikeluarkan.
+         * Tekan Lanjutkan nanti (kuota harian sudah reset) dan semua penyedia dicoba lagi.
+         */
+        fun bench(p: AiProvider, reason: String) {
+            if (alive.none { it.provider == p } || alive.map { it.provider }.distinct().size <= 1) return
+            alive.removeAll { it.provider == p }
+            report("${p.shortName} diistirahatkan: $reason")
+        }
+
         fun buildChunks(): List<Chunk> {
             val out = mutableListOf<Chunk>()
             for (cat in QuestionCategory.entries) {
@@ -147,8 +158,9 @@ class QuestionGenerator(
                     lastError = e
                     if (e.fatal) {
                         if (alive.size <= 1) throw e
-                        alive.remove(pk) // key salah/ditolak: keluarkan dari rotasi, lanjut penyedia lain
-                        report("$pName dilewati: ${e.message?.take(70)}")
+                        bench(pk.provider, "key ditolak / tidak dapat dipakai")
+                    } else if (e.quota) {
+                        bench(pk.provider, "kuota gratis habis, lanjut penyedia lain")
                     } else if (alive.size > 1) {
                         report("${cat.code}: $pName gagal, pindah ke penyedia lain")
                     }
@@ -180,6 +192,7 @@ class QuestionGenerator(
                         generatorProvider = pk.provider,
                         generatorModel = result.model,
                         gate = { semaphores.getValue(it) },
+                        onQuotaExhausted = { bench(it, "kuota gratis habis") },
                         onStatus = { msg -> report("${cat.code}: $msg") }
                     )
                     accepted = v.kept
