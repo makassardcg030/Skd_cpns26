@@ -1,0 +1,271 @@
+diff --git a/README.md b/README.md
+index cf756a0..46337d4 100644
+--- a/README.md
++++ b/README.md
+@@ -54,3 +54,4 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
+ - **Rotasi penyedia**: bila beberapa API Key terisi (ditandai ✓ di dialog kunci), potongan soal dibuat bergantian Gemini/Groq/OpenRouter. Penyedia yang gagal, kuota habis, atau key-nya ditolak otomatis digantikan penyedia lain. Verifikasi diutamakan oleh penyedia *lain* daripada pembuat soal. Saklar **Gantian antar penyedia** ada di dialog kunci.
+ - **Acuan tempelan**: di layar Home, tombol *Tempel kisi-kisi / materi* membuka kotak teks. Tempel teks kisi-kisi/materi dari sumber yang Anda percaya (maks 60.000 karakter). Untuk tiap potongan soal, aplikasi memilih hanya paragraf yang paling relevan dengan submateri potongan itu (maks `referenceBudgetChars`, bawaan 1.800 karakter) dan menyisipkannya ke prompt pembuat soal serta ke verifikator. Disimpan di perangkat, tidak diunggah ke mana pun selain ke penyedia AI yang Anda pilih saat membuat soal.
+ - **Opsi lebih sulit ditebak**: posisi opsi diacak oleh aplikasi (AI cenderung menaruh kunci di B/C), huruf opsi di pembahasan ikut dipetakan, prompt mewajibkan opsi setara panjang, tanpa kata mutlak, dan pengecoh masuk akal. Soal yang opsi benarnya lebih panjang dari `maxKeyLengthRatio` (bawaan 1,5×) rata-rata pengecoh dibuang dan dibuat ulang bila minimal separuh potongan lolos.
++- **Salinan analisis otomatis**: begitu semua soal sebuah batch selesai dibuat, aplikasi menyimpan `skd_analisis_batch_<N>.json` ke **Download/SKD_Analisis/** (Android 10+; Android 8–9: `Android/data/id.cpnshots.app/files/SKD_Analisis/`). Isinya soal, opsi, kunci, pembahasan, dan statistik pola tebakan (posisi kunci, kunci terpanjang, kata mutlak, korelasi skor–panjang TKP), tanpa jawaban/skor pengguna. Nama berkas hanya bergantung pada nomor batch, jadi membuat ulang batch yang sama menimpa berkas lama. Lokasinya juga tertera di notifikasi hasil.
+diff --git a/app/src/main/java/id/cpnshots/app/data/AnalysisExport.kt b/app/src/main/java/id/cpnshots/app/data/AnalysisExport.kt
+new file mode 100644
+index 0000000..47a602a
+--- /dev/null
++++ b/app/src/main/java/id/cpnshots/app/data/AnalysisExport.kt
+@@ -0,0 +1,136 @@
++package id.cpnshots.app.data
++
++import android.content.ContentUris
++import android.content.ContentValues
++import android.content.Context
++import android.net.Uri
++import android.os.Build
++import android.os.Environment
++import android.provider.MediaStore
++import id.cpnshots.app.model.BatchData
++import org.json.JSONArray
++import org.json.JSONObject
++import java.io.File
++import java.time.OffsetDateTime
++
++/**
++ * Salinan "versi analisis" sebuah batch: soal, opsi, kunci, pembahasan, dan statistik pola tebakan.
++ * TANPA jawaban/skor pengguna. Disimpan otomatis begitu batch selesai dibuat, ke penyimpanan yang bisa
++ * dibuka lewat aplikasi File: Download/SKD_Analisis/skd_analisis_batch_<N>.json.
++ *
++ * Nama berkas hanya bergantung pada nomor batch, jadi membuat ulang batch yang sama MENIMPA berkas lama
++ * (tidak menumpuk). Android 10+ memakai MediaStore (tanpa izin tambahan); Android 8-9 memakai folder
++ * khusus aplikasi: Android/data/id.cpnshots.app/files/SKD_Analisis/.
++ */
++object AnalysisExport {
++    private const val FOLDER = "SKD_Analisis"
++    private val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER"
++
++    fun fileName(batchNumber: Int) = "skd_analisis_batch_$batchNumber.json"
++
++    /** Mengembalikan lokasi berkas untuk ditampilkan ke pengguna, atau null bila gagal (tidak pernah melempar). */
++    fun save(context: Context, batch: BatchData): String? = try {
++        val bytes = buildJson(batch).toByteArray(Charsets.UTF_8)
++        val name = fileName(batch.batchNumber)
++        if (Build.VERSION.SDK_INT >= 29) {
++            saveMediaStore(context, name, bytes)
++            "$relativePath/$name"
++        } else {
++            val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, FOLDER).apply { mkdirs() }
++            File(dir, name).writeBytes(bytes)
++            "Android/data/${context.packageName}/files/$FOLDER/$name"
++        }
++    } catch (_: Exception) {
++        null
++    }
++
++    fun buildJson(batch: BatchData): String {
++        val stats = AnalysisStats.compute(batch.questions)
++        val root = JSONObject()
++        root.put("format", "skd-analisis-v1")
++        root.put("batch", batch.batchNumber)
++        root.put("judul", batch.title)
++        root.put("dibuat_oleh", batch.createdBy)
++        root.put("jumlah_soal", batch.questions.size)
++        root.put("diekspor", OffsetDateTime.now().toString())
++
++        val st = JSONObject()
++        stats.forEach { (cat, s) ->
++            st.put(cat.code, JSONObject().apply {
++                put("jumlah", s.total)
++                put("posisi_kunci", JSONObject(s.keyPosition as Map<*, *>))
++                put("kunci_terpanjang", s.keyLongest)
++                put("median_rasio_panjang_kunci_vs_pengecoh", Math.round(s.medianKeyLengthRatio * 100) / 100.0)
++                put("pengecoh_berkata_mutlak", s.absoluteWordDistractors)
++                put("jumlah_pengecoh", s.distractorTotal)
++                s.scoreLengthCorrelation?.let { put("korelasi_skor_panjang_opsi", Math.round(it * 100) / 100.0) }
++            })
++        }
++        root.put("statistik", st)
++
++        val arr = JSONArray()
++        batch.questions.forEach { q ->
++            val key = q.options[AnalysisStats.keyIndex(q)]
++            arr.put(JSONObject().apply {
++                put("no", q.number)
++                put("kategori", q.category.code)
++                put("submateri", q.subtopic)
++                put("soal", q.text)
++                put("opsi", JSONArray().apply {
++                    q.options.forEach { o ->
++                        put(JSONObject().put("huruf", o.label).put("teks", o.text).put("skor", o.score))
++                    }
++                })
++                put("kunci", key.label)
++                put("pembahasan", q.explanation)
++            })
++        }
++        root.put("soal", arr)
++        return root.toString(2)
++    }
++
++    private fun saveMediaStore(context: Context, name: String, bytes: ByteArray) {
++        val resolver = context.contentResolver
++        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
++
++        val existing = findExisting(context, collection, name)
++        if (existing != null) {
++            // Menimpa berkas milik aplikasi ini ("wt" = tulis & kosongkan dulu).
++            resolver.openOutputStream(existing, "wt")?.use { it.write(bytes) } ?: error("tidak bisa menulis")
++            return
++        }
++
++        val values = ContentValues().apply {
++            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
++            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
++            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
++            put(MediaStore.MediaColumns.IS_PENDING, 1)
++        }
++        val uri = resolver.insert(collection, values) ?: error("tidak bisa membuat berkas")
++        try {
++            resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("tidak bisa menulis")
++            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
++        } catch (e: Exception) {
++            resolver.delete(uri, null, null) // jangan tinggalkan berkas kosong
++            throw e
++        }
++    }
++
++    /** Cari berkas bernama sama di folder kita yang dibuat aplikasi ini (aplikasi hanya melihat berkas miliknya). */
++    private fun findExisting(context: Context, collection: Uri, name: String): Uri? {
++        context.contentResolver.query(
++            collection,
++            arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.RELATIVE_PATH),
++            "${MediaStore.MediaColumns.DISPLAY_NAME}=?",
++            arrayOf(name),
++            null
++        )?.use { c ->
++            while (c.moveToNext()) {
++                if ((c.getString(1) ?: "").trimEnd('/') == relativePath) {
++                    return ContentUris.withAppendedId(collection, c.getLong(0))
++                }
++            }
++        }
++        return null
++    }
++}
+diff --git a/app/src/main/java/id/cpnshots/app/data/AnalysisStats.kt b/app/src/main/java/id/cpnshots/app/data/AnalysisStats.kt
+new file mode 100644
+index 0000000..455c897
+--- /dev/null
++++ b/app/src/main/java/id/cpnshots/app/data/AnalysisStats.kt
+@@ -0,0 +1,81 @@
++package id.cpnshots.app.data
++
++import id.cpnshots.app.model.Question
++import id.cpnshots.app.model.QuestionCategory
++import kotlin.math.sqrt
++
++/**
++ * Statistik "mudah ditebak" per kategori untuk salinan analisis batch (murni Kotlin, tanpa Android).
++ * Mengukur pola yang membuat soal bisa dijawab tanpa memahami materi: posisi kunci, kunci paling panjang,
++ * kata mutlak pada pengecoh, dan (TKP) hubungan antara skor dan panjang opsi.
++ */
++object AnalysisStats {
++    data class CategoryStats(
++        val total: Int,
++        val keyPosition: Map<String, Int>,
++        val keyLongest: Int,
++        val medianKeyLengthRatio: Double,
++        val absoluteWordDistractors: Int,
++        val distractorTotal: Int,
++        /** Rata-rata korelasi skor~panjang opsi; hanya untuk TKP (null untuk kategori lain). */
++        val scoreLengthCorrelation: Double?
++    )
++
++    private val absolute = Regex(
++        "\\b(semua|seluruh|selalu|pasti|hanya|tidak pernah|wajib|melarang|mencabut|mutlak|sepenuhnya|satu-satunya)\\b",
++        RegexOption.IGNORE_CASE
++    )
++
++    /** Indeks opsi kunci: satu-satunya skor 5 (TWK/TIU) atau skor tertinggi (TKP). */
++    fun keyIndex(q: Question): Int = q.options.indices.maxByOrNull { q.options[it].score } ?: 0
++
++    fun compute(questions: List<Question>): Map<QuestionCategory, CategoryStats> =
++        questions.groupBy { it.category }.mapValues { (cat, qs) -> categoryStats(cat, qs) }
++
++    private fun categoryStats(cat: QuestionCategory, qs: List<Question>): CategoryStats {
++        val pos = linkedMapOf("A" to 0, "B" to 0, "C" to 0, "D" to 0, "E" to 0)
++        var longest = 0
++        var absoluteCount = 0
++        var distractors = 0
++        val ratios = mutableListOf<Double>()
++        val correlations = mutableListOf<Double>()
++        for (q in qs) {
++            val k = keyIndex(q)
++            val label = q.options[k].label
++            pos[label] = (pos[label] ?: 0) + 1
++            val lens = q.options.map { it.text.length }
++            if (lens[k] == lens.max()) longest++
++            ratios.add(OptionPolicy.keyLengthRatio(q.options.map { it.text }, k))
++            q.options.forEachIndexed { i, o ->
++                if (i != k) {
++                    distractors++
++                    if (absolute.containsMatchIn(o.text)) absoluteCount++
++                }
++            }
++            if (cat == QuestionCategory.TKP) pearson(q.options.map { it.score.toDouble() }, lens.map { it.toDouble() })?.let { correlations.add(it) }
++        }
++        return CategoryStats(
++            total = qs.size,
++            keyPosition = pos,
++            keyLongest = longest,
++            medianKeyLengthRatio = median(ratios),
++            absoluteWordDistractors = absoluteCount,
++            distractorTotal = distractors,
++            scoreLengthCorrelation = if (cat == QuestionCategory.TKP && correlations.isNotEmpty()) correlations.average() else null
++        )
++    }
++
++    private fun median(v: List<Double>): Double {
++        if (v.isEmpty()) return 0.0
++        val s = v.sorted()
++        return if (s.size % 2 == 1) s[s.size / 2] else (s[s.size / 2 - 1] + s[s.size / 2]) / 2.0
++    }
++
++    private fun pearson(x: List<Double>, y: List<Double>): Double? {
++        val mx = x.average(); val my = y.average()
++        val sx = sqrt(x.sumOf { (it - mx) * (it - mx) })
++        val sy = sqrt(y.sumOf { (it - my) * (it - my) })
++        if (sx == 0.0 || sy == 0.0) return null
++        return x.indices.sumOf { (x[it] - mx) * (y[it] - my) } / (sx * sy)
++    }
++}
+diff --git a/app/src/main/java/id/cpnshots/app/service/GenerationService.kt b/app/src/main/java/id/cpnshots/app/service/GenerationService.kt
+index dae7c7b..d22587f 100644
+--- a/app/src/main/java/id/cpnshots/app/service/GenerationService.kt
++++ b/app/src/main/java/id/cpnshots/app/service/GenerationService.kt
+@@ -14,6 +14,7 @@ import android.os.PowerManager
+ import androidx.core.app.NotificationCompat
+ import androidx.core.app.ServiceCompat
+ import id.cpnshots.app.data.AiClient
++import id.cpnshots.app.data.AnalysisExport
+ import id.cpnshots.app.data.AppConfig
+ import id.cpnshots.app.data.BatchRepository
+ import id.cpnshots.app.data.ModelResolver
+@@ -28,6 +29,7 @@ import kotlinx.coroutines.Job
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.cancel
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
+ 
+ /**
+  * Foreground service: pembuatan batch tetap berjalan saat aplikasi ditutup/di-background.
+@@ -94,8 +96,11 @@ class GenerationService : Service() {
+                 )
+                 repository.appendBatch(newBatch)
+                 GenerationManager.end(null)
++                // Salinan versi analisis (tanpa jawaban pengguna); menimpa berkas lama bernomor batch sama.
++                val savedAt = withContext(Dispatchers.IO) { AnalysisExport.save(applicationContext, newBatch) }
+                 resultTitle = "Batch $batchNumber selesai"
+-                resultText = "${newBatch.questions.size} soal siap dikerjakan (${newBatch.createdBy})."
++                resultText = "${newBatch.questions.size} soal siap dikerjakan (${newBatch.createdBy})." +
++                    if (savedAt != null) "\nSalinan analisis: $savedAt" else "\nSalinan analisis gagal disimpan."
+             } catch (e: CancellationException) {
+                 val done = repository.loadDraft(batchNumber)?.questions?.size ?: 0
+                 GenerationManager.end(null)

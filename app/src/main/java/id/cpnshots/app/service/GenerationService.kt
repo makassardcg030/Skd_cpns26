@@ -14,6 +14,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import id.cpnshots.app.data.AiClient
+import id.cpnshots.app.data.AnalysisExport
 import id.cpnshots.app.data.AppConfig
 import id.cpnshots.app.data.BatchRepository
 import id.cpnshots.app.data.ModelResolver
@@ -28,6 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Foreground service: pembuatan batch tetap berjalan saat aplikasi ditutup/di-background.
@@ -94,8 +96,11 @@ class GenerationService : Service() {
                 )
                 repository.appendBatch(newBatch)
                 GenerationManager.end(null)
+                // Salinan versi analisis (tanpa jawaban pengguna); menimpa berkas lama bernomor batch sama.
+                val savedAt = withContext(Dispatchers.IO) { AnalysisExport.save(applicationContext, newBatch) }
                 resultTitle = "Batch $batchNumber selesai"
-                resultText = "${newBatch.questions.size} soal siap dikerjakan (${newBatch.createdBy})."
+                resultText = "${newBatch.questions.size} soal siap dikerjakan (${newBatch.createdBy})." +
+                    if (savedAt != null) "\nSalinan analisis: $savedAt" else "\nSalinan analisis gagal disimpan."
             } catch (e: CancellationException) {
                 val done = repository.loadDraft(batchNumber)?.questions?.size ?: 0
                 GenerationManager.end(null)
