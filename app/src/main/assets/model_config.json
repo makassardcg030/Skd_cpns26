@@ -18,6 +18,7 @@
   "verifyTkp": true,
   "tkpMinScore": 4,
   "referenceBudgetChars": 1800,
+  "maxKeyLengthRatio": 1.5,
   "providers": {
     "gemini": {
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",

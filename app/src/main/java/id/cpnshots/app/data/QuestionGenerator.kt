@@ -173,9 +173,23 @@ class QuestionGenerator(
                 currentModel = result.model
                 currentProvider = pName
 
-                val fresh = QuestionParser.parse(result.text, cat)
+                var fresh = QuestionParser.parse(result.text, cat)
                     .filter { seen.add(fingerprint(it.text)) }
                     .take(chunk.n)
+
+                // Buang soal yang opsi benarnya jauh lebih panjang dari pengecoh (mudah ditebak). Hanya bila
+                // minimal separuh potongan lolos; jika tidak, semuanya diterima supaya pembuatan tidak macet.
+                if (config.maxKeyLengthRatio > 0 && fresh.isNotEmpty()) {
+                    val balanced = fresh.filter { q ->
+                        val key = q.options.indexOfFirst { it.score == q.options.maxOf { o -> o.score } }
+                        OptionPolicy.keyLengthRatio(q.options.map { it.text }, key) <= config.maxKeyLengthRatio
+                    }
+                    if (balanced.size * 2 >= fresh.size && balanced.size < fresh.size) {
+                        droppedTotal += fresh.size - balanced.size
+                        report("${cat.code}: ${fresh.size - balanced.size} soal dibuang (opsi benar terlalu panjang/mudah ditebak)")
+                        fresh = balanced
+                    }
+                }
 
                 if (fresh.isEmpty()) {
                     lastError = AiException("$pName mengembalikan soal ${cat.code} yang tidak valid.")
@@ -326,6 +340,15 @@ class QuestionGenerator(
             sb.append("\"e\" membenarkan HANYA opsi pada \"a\" dan DIAKHIRI persis: \"Jawaban: <huruf>\" ")
             sb.append("(huruf = urutan opsi pada \"o\", A=pertama, sesuai indeks \"a\").\n")
         }
+        sb.append("KUALITAS OPSI (wajib, agar soal tidak bisa ditebak tanpa memahami materi): ")
+        sb.append("(1) kelima opsi setara panjang dan setara kerincian (selisih panjang paling banyak 25%); opsi benar BUKAN yang terpanjang atau paling rinci. ")
+        sb.append("(2) Tanpa kata mutlak seperti semua/selalu/pasti/hanya/tidak pernah/wajib pada pengecoh, dan tanpa nada ekstrem atau absurd. ")
+        if (tkp) {
+            sb.append("(3) Kelima opsi sama-sama tindakan ASN yang tampak wajar dan sopan; perbedaannya pada kualitas (prosedur, dampak, tanggung jawab), bukan pada panjang atau nada. Skor 1 pun harus tampak masuk akal bagi orang yang kurang teliti. ")
+        } else {
+            sb.append("(3) Setiap pengecoh harus masuk akal dan relevan dengan situasi/premis soal serta memuat kesalahan konsep, premis, atau langkah yang halus; pada hitungan, pengecoh berasal dari kesalahan umum (salah operasi, lupa satu langkah, salah satuan). ")
+        }
+        sb.append("(4) Pembahasan tidak menyebut huruf opsi (rujuk isi opsinya), kecuali penanda akhir yang diminta.\n")
         sb.append("Opsi tanpa awalan huruf. Tepat $n item.")
         return sb.toString()
     }

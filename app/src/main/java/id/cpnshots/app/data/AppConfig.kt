@@ -43,6 +43,8 @@ data class AppConfig(
     val tkpMinScore: Int,
     /** Batas karakter acuan tempelan pengguna yang disisipkan ke prompt tiap potongan soal. */
     val referenceBudgetChars: Int,
+    /** Opsi benar lebih panjang dari rata-rata pengecoh x kali ini -> soal dibuang (0 = nonaktif). */
+    val maxKeyLengthRatio: Double,
     val providers: Map<String, ProviderConfig>
 ) {
     companion object {
@@ -102,6 +104,7 @@ data class AppConfig(
                 verifyTkp = root.optBoolean("verifyTkp", true),
                 tkpMinScore = root.optInt("tkpMinScore", 4).coerceIn(1, 5),
                 referenceBudgetChars = root.optInt("referenceBudgetChars", 1800).coerceIn(300, 6000),
+                maxKeyLengthRatio = root.optDouble("maxKeyLengthRatio", 1.5).coerceIn(0.0, 5.0),
                 providers = providers
             )
         }

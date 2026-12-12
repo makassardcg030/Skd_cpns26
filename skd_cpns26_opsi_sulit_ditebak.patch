@@ -1,0 +1,187 @@
+diff --git a/README.md b/README.md
+index e39cb2d..cf756a0 100644
+--- a/README.md
++++ b/README.md
+@@ -53,3 +53,4 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
+ - **Istirahatkan penyedia saat kuota habis**: respons kuota harian/saldo habis (429 "per day", 402, "insufficient balance") membuat penyedia itu dilewati untuk sisa sesi, tidak dicoba lagi di tiap potongan. Penyedia terakhir tidak pernah dikeluarkan. Tekan Lanjutkan setelah kuota reset untuk mencoba semuanya lagi.
+ - **Rotasi penyedia**: bila beberapa API Key terisi (ditandai ✓ di dialog kunci), potongan soal dibuat bergantian Gemini/Groq/OpenRouter. Penyedia yang gagal, kuota habis, atau key-nya ditolak otomatis digantikan penyedia lain. Verifikasi diutamakan oleh penyedia *lain* daripada pembuat soal. Saklar **Gantian antar penyedia** ada di dialog kunci.
+ - **Acuan tempelan**: di layar Home, tombol *Tempel kisi-kisi / materi* membuka kotak teks. Tempel teks kisi-kisi/materi dari sumber yang Anda percaya (maks 60.000 karakter). Untuk tiap potongan soal, aplikasi memilih hanya paragraf yang paling relevan dengan submateri potongan itu (maks `referenceBudgetChars`, bawaan 1.800 karakter) dan menyisipkannya ke prompt pembuat soal serta ke verifikator. Disimpan di perangkat, tidak diunggah ke mana pun selain ke penyedia AI yang Anda pilih saat membuat soal.
++- **Opsi lebih sulit ditebak**: posisi opsi diacak oleh aplikasi (AI cenderung menaruh kunci di B/C), huruf opsi di pembahasan ikut dipetakan, prompt mewajibkan opsi setara panjang, tanpa kata mutlak, dan pengecoh masuk akal. Soal yang opsi benarnya lebih panjang dari `maxKeyLengthRatio` (bawaan 1,5×) rata-rata pengecoh dibuang dan dibuat ulang bila minimal separuh potongan lolos.
+diff --git a/app/src/main/assets/model_config.json b/app/src/main/assets/model_config.json
+index 6cbc1eb..77f12cf 100644
+--- a/app/src/main/assets/model_config.json
++++ b/app/src/main/assets/model_config.json
+@@ -18,6 +18,7 @@
+   "verifyTkp": true,
+   "tkpMinScore": 4,
+   "referenceBudgetChars": 1800,
++  "maxKeyLengthRatio": 1.5,
+   "providers": {
+     "gemini": {
+       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+diff --git a/app/src/main/java/id/cpnshots/app/data/AppConfig.kt b/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
+index 7ccd9dd..35a9d02 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
+@@ -43,6 +43,8 @@ data class AppConfig(
+     val tkpMinScore: Int,
+     /** Batas karakter acuan tempelan pengguna yang disisipkan ke prompt tiap potongan soal. */
+     val referenceBudgetChars: Int,
++    /** Opsi benar lebih panjang dari rata-rata pengecoh x kali ini -> soal dibuang (0 = nonaktif). */
++    val maxKeyLengthRatio: Double,
+     val providers: Map<String, ProviderConfig>
+ ) {
+     companion object {
+@@ -102,6 +104,7 @@ data class AppConfig(
+                 verifyTkp = root.optBoolean("verifyTkp", true),
+                 tkpMinScore = root.optInt("tkpMinScore", 4).coerceIn(1, 5),
+                 referenceBudgetChars = root.optInt("referenceBudgetChars", 1800).coerceIn(300, 6000),
++                maxKeyLengthRatio = root.optDouble("maxKeyLengthRatio", 1.5).coerceIn(0.0, 5.0),
+                 providers = providers
+             )
+         }
+diff --git a/app/src/main/java/id/cpnshots/app/data/OptionPolicy.kt b/app/src/main/java/id/cpnshots/app/data/OptionPolicy.kt
+new file mode 100644
+index 0000000..cad5c2e
+--- /dev/null
++++ b/app/src/main/java/id/cpnshots/app/data/OptionPolicy.kt
+@@ -0,0 +1,41 @@
++package id.cpnshots.app.data
++
++import kotlin.random.Random
++
++/**
++ * Kebijakan kualitas opsi (murni Kotlin, tanpa Android, supaya mudah diuji).
++ *
++ * AI cenderung menaruh kunci di posisi B/C dan membuat opsi benar paling panjang & paling rinci,
++ * sehingga soal bisa ditebak tanpa memahami materi. Di sini posisi opsi diacak oleh aplikasi
++ * (bukan oleh AI) dan opsi benar yang terlalu panjang dideteksi.
++ */
++object OptionPolicy {
++    private val labels = listOf('A', 'B', 'C', 'D', 'E')
++
++    /** perm[posisiBaru] = indeks opsi lama. */
++    fun permutation(random: Random = Random.Default): List<Int> = (0 until 5).shuffled(random)
++
++    /** Huruf opsi yang disebut di pembahasan ("opsi B", "jawaban C dan D") dipetakan ke posisi baru. */
++    fun remapLetters(text: String, perm: List<Int>): String {
++        val newPosOfOld = IntArray(5).also { arr -> perm.forEachIndexed { newPos, old -> arr[old] = newPos } }
++        val mention = Regex(
++            "(?:[Oo]psi|[Jj]awaban|[Pp]ilihan)(?:\\s+(?:yang\\s+)?(?:paling\\s+)?(?:benar|tepat|terbaik|salah))?(?:\\s+adalah)?" +
++                "\\s+\\(?[A-E]\\)?(?:\\s*(?:,|dan|serta|atau)\\s*\\(?[A-E]\\)?)*(?![A-Za-z0-9-])"
++        )
++        val letter = Regex("(?<![A-Za-z])[A-E](?![A-Za-z])")
++        return mention.replace(text) { m ->
++            letter.replace(m.value) { l -> labels[newPosOfOld[labels.indexOf(l.value[0])]].toString() }
++        }
++    }
++
++    /**
++     * Panjang opsi kunci dibanding rata-rata panjang pengecoh (1.0 = setara).
++     * Opsi yang sangat pendek (angka, simbol) tidak dinilai karena panjangnya tidak informatif.
++     */
++    fun keyLengthRatio(optionTexts: List<String>, keyIndex: Int): Double {
++        val others = optionTexts.filterIndexed { i, _ -> i != keyIndex }.map { it.length }
++        val mean = others.average()
++        if (others.isEmpty() || mean < 20.0) return 1.0
++        return optionTexts[keyIndex].length / mean
++    }
++}
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+index f68847a..7cc50ca 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+@@ -173,10 +173,24 @@ class QuestionGenerator(
+                 currentModel = result.model
+                 currentProvider = pName
+ 
+-                val fresh = QuestionParser.parse(result.text, cat)
++                var fresh = QuestionParser.parse(result.text, cat)
+                     .filter { seen.add(fingerprint(it.text)) }
+                     .take(chunk.n)
+ 
++                // Buang soal yang opsi benarnya jauh lebih panjang dari pengecoh (mudah ditebak). Hanya bila
++                // minimal separuh potongan lolos; jika tidak, semuanya diterima supaya pembuatan tidak macet.
++                if (config.maxKeyLengthRatio > 0 && fresh.isNotEmpty()) {
++                    val balanced = fresh.filter { q ->
++                        val key = q.options.indexOfFirst { it.score == q.options.maxOf { o -> o.score } }
++                        OptionPolicy.keyLengthRatio(q.options.map { it.text }, key) <= config.maxKeyLengthRatio
++                    }
++                    if (balanced.size * 2 >= fresh.size && balanced.size < fresh.size) {
++                        droppedTotal += fresh.size - balanced.size
++                        report("${cat.code}: ${fresh.size - balanced.size} soal dibuang (opsi benar terlalu panjang/mudah ditebak)")
++                        fresh = balanced
++                    }
++                }
++
+                 if (fresh.isEmpty()) {
+                     lastError = AiException("$pName mengembalikan soal ${cat.code} yang tidak valid.")
+                     continue // coba penyedia berikutnya
+@@ -326,6 +340,15 @@ class QuestionGenerator(
+             sb.append("\"e\" membenarkan HANYA opsi pada \"a\" dan DIAKHIRI persis: \"Jawaban: <huruf>\" ")
+             sb.append("(huruf = urutan opsi pada \"o\", A=pertama, sesuai indeks \"a\").\n")
+         }
++        sb.append("KUALITAS OPSI (wajib, agar soal tidak bisa ditebak tanpa memahami materi): ")
++        sb.append("(1) kelima opsi setara panjang dan setara kerincian (selisih panjang paling banyak 25%); opsi benar BUKAN yang terpanjang atau paling rinci. ")
++        sb.append("(2) Tanpa kata mutlak seperti semua/selalu/pasti/hanya/tidak pernah/wajib pada pengecoh, dan tanpa nada ekstrem atau absurd. ")
++        if (tkp) {
++            sb.append("(3) Kelima opsi sama-sama tindakan ASN yang tampak wajar dan sopan; perbedaannya pada kualitas (prosedur, dampak, tanggung jawab), bukan pada panjang atau nada. Skor 1 pun harus tampak masuk akal bagi orang yang kurang teliti. ")
++        } else {
++            sb.append("(3) Setiap pengecoh harus masuk akal dan relevan dengan situasi/premis soal serta memuat kesalahan konsep, premis, atau langkah yang halus; pada hitungan, pengecoh berasal dari kesalahan umum (salah operasi, lupa satu langkah, salah satuan). ")
++        }
++        sb.append("(4) Pembahasan tidak menyebut huruf opsi (rujuk isi opsinya), kecuali penanda akhir yang diminta.\n")
+         sb.append("Opsi tanpa awalan huruf. Tepat $n item.")
+         return sb.toString()
+     }
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionParser.kt b/app/src/main/java/id/cpnshots/app/data/QuestionParser.kt
+index d1ca2d6..9e75b41 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionParser.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionParser.kt
+@@ -13,10 +13,11 @@ import org.json.JSONObject
+ object QuestionParser {
+     private val labels = listOf("A", "B", "C", "D", "E")
+ 
+-    fun parse(raw: String, category: QuestionCategory): List<Question> {
++    /** [shuffle] = acak posisi opsi oleh aplikasi (bukan AI); kunci & huruf di pembahasan ikut dipetakan. */
++    fun parse(raw: String, category: QuestionCategory, shuffle: Boolean = true): List<Question> {
+         return scanObjects(raw).mapNotNull { obj ->
+             try {
+-                toQuestion(obj, category)
++                toQuestion(obj, category, shuffle)
+             } catch (_: Exception) {
+                 null
+             }
+@@ -75,7 +76,7 @@ object QuestionParser {
+         return ""
+     }
+ 
+-    private fun toQuestion(obj: JSONObject, cat: QuestionCategory): Question {
++    private fun toQuestion(obj: JSONObject, cat: QuestionCategory, shuffle: Boolean): Question {
+         val text = str(obj, "t", "text", "question")
+         require(text.length >= 15) { "soal terlalu pendek" }
+ 
+@@ -112,16 +113,22 @@ object QuestionParser {
+         }
+ 
+         val correctLabel = labels[finalScores.indexOf(finalScores.max())]
+-        val explanation = checkedExplanation(str(obj, "e", "explanation"), cat, finalScores)
++        var explanation = checkedExplanation(str(obj, "e", "explanation"), cat, finalScores)
+             .ifEmpty { "Jawaban paling tepat adalah opsi $correctLabel." }
+ 
++        // Acak posisi opsi di sini (AI cenderung menaruh kunci di B/C). Pembahasan diperiksa SEBELUM pengacakan.
++        val perm = if (shuffle) OptionPolicy.permutation() else (0 until 5).toList()
++        if (shuffle) explanation = OptionPolicy.remapLetters(explanation, perm)
++        val shuffledTexts = perm.map { optTexts[it] }
++        val shuffledScores = perm.map { finalScores[it] }
++
+         return Question(
+             id = "",
+             number = 0,
+             category = cat,
+             subtopic = str(obj, "s", "subtopic").ifEmpty { cat.fullName },
+             text = text,
+-            options = (0 until 5).map { QuestionOption(labels[it], optTexts[it], finalScores[it]) },
++            options = (0 until 5).map { QuestionOption(labels[it], shuffledTexts[it], shuffledScores[it]) },
+             explanation = explanation
+         )
+     }

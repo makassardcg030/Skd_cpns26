@@ -13,10 +13,11 @@ import org.json.JSONObject
 object QuestionParser {
     private val labels = listOf("A", "B", "C", "D", "E")
 
-    fun parse(raw: String, category: QuestionCategory): List<Question> {
+    /** [shuffle] = acak posisi opsi oleh aplikasi (bukan AI); kunci & huruf di pembahasan ikut dipetakan. */
+    fun parse(raw: String, category: QuestionCategory, shuffle: Boolean = true): List<Question> {
         return scanObjects(raw).mapNotNull { obj ->
             try {
-                toQuestion(obj, category)
+                toQuestion(obj, category, shuffle)
             } catch (_: Exception) {
                 null
             }
@@ -75,7 +76,7 @@ object QuestionParser {
         return ""
     }
 
-    private fun toQuestion(obj: JSONObject, cat: QuestionCategory): Question {
+    private fun toQuestion(obj: JSONObject, cat: QuestionCategory, shuffle: Boolean): Question {
         val text = str(obj, "t", "text", "question")
         require(text.length >= 15) { "soal terlalu pendek" }
 
@@ -112,8 +113,14 @@ object QuestionParser {
         }
 
         val correctLabel = labels[finalScores.indexOf(finalScores.max())]
-        val explanation = checkedExplanation(str(obj, "e", "explanation"), cat, finalScores)
+        var explanation = checkedExplanation(str(obj, "e", "explanation"), cat, finalScores)
             .ifEmpty { "Jawaban paling tepat adalah opsi $correctLabel." }
+
+        // Acak posisi opsi di sini (AI cenderung menaruh kunci di B/C). Pembahasan diperiksa SEBELUM pengacakan.
+        val perm = if (shuffle) OptionPolicy.permutation() else (0 until 5).toList()
+        if (shuffle) explanation = OptionPolicy.remapLetters(explanation, perm)
+        val shuffledTexts = perm.map { optTexts[it] }
+        val shuffledScores = perm.map { finalScores[it] }
 
         return Question(
             id = "",
@@ -121,7 +128,7 @@ object QuestionParser {
             category = cat,
             subtopic = str(obj, "s", "subtopic").ifEmpty { cat.fullName },
             text = text,
-            options = (0 until 5).map { QuestionOption(labels[it], optTexts[it], finalScores[it]) },
+            options = (0 until 5).map { QuestionOption(labels[it], shuffledTexts[it], shuffledScores[it]) },
             explanation = explanation
         )
     }
