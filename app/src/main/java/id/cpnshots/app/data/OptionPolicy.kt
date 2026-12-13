@@ -28,6 +28,12 @@ object OptionPolicy {
         }
     }
 
+    /** Kunci adalah SATU-SATUNYA opsi terpanjang (seri tidak dihitung). */
+    fun keyStrictlyLongest(optionTexts: List<String>, keyIndex: Int): Boolean {
+        val lens = optionTexts.map { it.length }
+        return lens[keyIndex] == lens.max() && lens.count { it == lens[keyIndex] } == 1
+    }
+
     /**
      * Panjang opsi kunci dibanding rata-rata panjang pengecoh (1.0 = setara).
      * Opsi yang sangat pendek (angka, simbol) tidak dinilai karena panjangnya tidak informatif.

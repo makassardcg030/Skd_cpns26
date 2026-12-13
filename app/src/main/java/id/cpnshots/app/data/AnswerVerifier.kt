@@ -110,7 +110,12 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
                 return@forEachIndexed
             }
             val picked = q.options[perms[i][shown]]
-            val agrees = if (cat == QuestionCategory.TKP) picked.score >= config.tkpMinScore else picked.score == 5
+            var agrees = if (cat == QuestionCategory.TKP) picked.score >= config.tkpMinScore else picked.score == 5
+            if (agrees && cat == QuestionCategory.TKP) {
+                // gradasi skor harus masuk akal: opsi terburuk menurut penjawab tidak boleh berskor tinggi
+                val worstShown = readIndex(o, "x")
+                if (worstShown != null && worstShown in 0..4 && q.options[perms[i][worstShown]].score > config.tkpMaxWorstScore) agrees = false
+            }
             if (agrees) { kept.add(q); verified++ } else dropped++
         }
         onStatus("Verifikasi $providerName: $verified cocok, $dropped dibuang, $unverified tak terverifikasi")
@@ -137,8 +142,8 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
         if (cat == QuestionCategory.TKP) {
             sb.append("Untuk setiap soal TKP (karakteristik pribadi ASN), pilih opsi PALING IDEAL menurut nilai ASN BerAKHLAK ")
             sb.append("(melayani, profesional, berintegritas, solutif, sesuai aturan). ")
-            sb.append("Tulis analisis singkat di \"w\" (maks 2 kalimat), LALU isi \"b\" = indeks opsi terbaik (A=0 ... E=4).\n")
-            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"b\":0}]}\n")
+            sb.append("Tulis analisis singkat di \"w\" (maks 2 kalimat), LALU isi \"b\" = indeks opsi terbaik dan \"x\" = indeks opsi PALING BURUK (A=0 ... E=4).\n")
+            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"b\":0,\"x\":3}]}\n")
         } else {
             sb.append("Jawab setiap soal pilihan ganda berikut dengan sangat teliti. ")
             sb.append("Untuk tiap soal tulis penalaran/hitungan singkat di \"w\" (maks 2 kalimat), LALU isi \"a\" = indeks opsi yang benar (A=0 ... E=4). ")

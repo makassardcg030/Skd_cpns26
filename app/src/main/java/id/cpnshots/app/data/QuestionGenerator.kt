@@ -78,10 +78,16 @@ class QuestionGenerator(
             }.toMutableList()
         }
 
+        // Soal figural dibedakan oleh SIMBOL; fingerprint biasa membuang simbol dan menganggap semuanya kembar.
+        fun exactFp(text: String) = text.lowercase().filter { !it.isWhitespace() }
+        val seenExact = HashSet<String>()
+
         val previousQuestions = previousBatches.flatMap { it.questions }
         val seen = HashSet<String>()
         previousQuestions.forEach { seen.add(fingerprint(it.text)) }
         collected.values.flatten().forEach { seen.add(fingerprint(it.text)) }
+        previousQuestions.forEach { seenExact.add(exactFp(it.text)) }
+        collected.values.flatten().forEach { seenExact.add(exactFp(it.text)) }
 
         val referenceText = repository.getReferenceText()
         val alive = providers.toMutableList()
@@ -115,6 +121,14 @@ class QuestionGenerator(
         fun haveOf(cat: QuestionCategory, name: String) = collected.getValue(cat).count { it.subtopic == name }
 
         var currentRound = 1
+        // Jumlah soal berkunci-opsi-terpanjang yang sudah diterima/dipesan per kategori (termasuk draf sebelumnya).
+        val longestReserved = HashMap<QuestionCategory, Int>().also { m ->
+            QuestionCategory.entries.forEach { cat ->
+                m[cat] = collected.getValue(cat).count { q ->
+                    OptionPolicy.keyStrictlyLongest(q.options.map { it.text }, AnalysisStats.keyIndex(q))
+                }
+            }
+        }
 
         fun buildChunks(): List<Chunk> {
             val out = mutableListOf<Chunk>()
@@ -150,7 +164,7 @@ class QuestionGenerator(
                     attempts++
                     val d = LocalTiu.generate(name, rnd) ?: break
                     val q = LocalTiu.toQuestion(d, rnd)
-                    if (!seen.add(fingerprint(q.text))) continue
+                    if (!seenExact.add(exactFp(q.text))) continue
                     tiu.add(q); have++; made++
                 }
             }
@@ -226,6 +240,13 @@ class QuestionGenerator(
                     .take(n)
 
                 // Kuota submateri dipaksa di sini: nama disamakan dengan kisi-kisi, kelebihan dibuang.
+                // Model yang keluarannya rusak (aksara asing, bahasa campur) dikeluarkan dari rotasi (blokir 24 jam).
+                val corrupted = parsed.count { QuestionChecks.corruption(it) != null }
+                if (parsed.size >= 3 && corrupted * 2 >= parsed.size) {
+                    resolver.markGone(pk.provider, result.model)
+                    report("${cat.code}: ${result.model} dikeluarkan ($corrupted dari ${parsed.size} soal rusak)")
+                }
+
                 val names = planner.enforce(parsed.map { it.subtopic }, quotas) { syllabus.canonical(cat, it) }
                 var fresh = parsed.mapIndexedNotNull { i, q ->
                     names[i]?.let { name -> q.copy(subtopic = name, source = "$pName • ${result.model}") }
@@ -245,6 +266,24 @@ class QuestionGenerator(
 
                 // Buang soal yang opsi benarnya jauh lebih panjang dari pengecoh (mudah ditebak). Hanya bila
                 // minimal separuh potongan lolos; jika tidak, semuanya diterima supaya pembuatan tidak macet.
+                if (fresh.isNotEmpty() && config.maxKeyLongestFraction > 0 && cat != QuestionCategory.TIU) {
+                    // Batasi porsi soal yang kuncinya selalu opsi terpanjang (mudah ditebak tanpa membaca isinya).
+                    val cap = Math.ceil(cat.targetCount * config.maxKeyLongestFraction).toInt()
+                    fun longest(q: Question) = OptionPolicy.keyStrictlyLongest(q.options.map { it.text }, AnalysisStats.keyIndex(q))
+                    val kept = ArrayList<Question>()
+                    for (q in fresh) {
+                        if (longest(q)) {
+                            if (longestReserved.getValue(cat) >= cap) continue
+                            longestReserved[cat] = longestReserved.getValue(cat) + 1
+                        }
+                        kept.add(q)
+                    }
+                    if (kept.size < fresh.size) {
+                        droppedTotal += fresh.size - kept.size
+                        report("${cat.code}: ${fresh.size - kept.size} soal dibuang (terlalu banyak kunci berupa opsi terpanjang)")
+                        fresh = kept
+                    }
+                }
                 if (config.maxKeyLengthRatio > 0 && fresh.isNotEmpty()) {
                     val balanced = fresh.filter { q ->
                         val key = q.options.indexOfFirst { it.score == q.options.maxOf { o -> o.score } }
@@ -258,6 +297,7 @@ class QuestionGenerator(
                 }
 
                 if (fresh.isEmpty()) {
+                    if (parsed.isNotEmpty()) return // soal ada tetapi semuanya disaring; putaran berikut membuat ulang
                     lastError = AiException("$pName mengembalikan soal ${cat.code} yang tidak valid.")
                     continue // coba penyedia berikutnya
                 }
@@ -282,6 +322,15 @@ class QuestionGenerator(
                         onStatus = { msg -> report("${cat.code}: $msg") }
                     )
                     accepted = v.kept
+                    if (cat != QuestionCategory.TIU) {
+                        // soal berkunci-terpanjang yang gugur verifikasi melepas jatahnya
+                        val gone = fresh.filter { it !in v.kept }
+                        gone.forEach {
+                            if (OptionPolicy.keyStrictlyLongest(it.options.map { o -> o.text }, AnalysisStats.keyIndex(it))) {
+                                longestReserved[cat] = (longestReserved.getValue(cat) - 1).coerceAtLeast(0)
+                            }
+                        }
+                    }
                     verifiedTotal += v.verified
                     droppedTotal += v.dropped
                     unverifiedTotal += v.unverified

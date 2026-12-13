@@ -45,6 +45,10 @@ data class AppConfig(
     val referenceBudgetChars: Int,
     /** Opsi benar lebih panjang dari rata-rata pengecoh x kali ini -> soal dibuang (0 = nonaktif). */
     val maxKeyLengthRatio: Double,
+    /** Batas porsi soal (per kategori AI) yang kuncinya satu-satunya opsi terpanjang; 0 = nonaktif. */
+    val maxKeyLongestFraction: Double,
+    /** Verifikasi TKP: opsi TERBURUK menurut penjawab harus berskor <= ini (menangkap gradasi skor yang aneh). */
+    val tkpMaxWorstScore: Int,
     /** Submateri TIU yang dibuat oleh KODE (kunci pasti benar), bukan AI. Kosongkan untuk memakai AI. */
     val localTiuSubtopics: List<String>,
     val providers: Map<String, ProviderConfig>
@@ -107,6 +111,8 @@ data class AppConfig(
                 tkpMinScore = root.optInt("tkpMinScore", 4).coerceIn(1, 5),
                 referenceBudgetChars = root.optInt("referenceBudgetChars", 1800).coerceIn(300, 6000),
                 maxKeyLengthRatio = root.optDouble("maxKeyLengthRatio", 1.5).coerceIn(0.0, 5.0),
+                maxKeyLongestFraction = root.optDouble("maxKeyLongestFraction", 0.3).coerceIn(0.0, 1.0),
+                tkpMaxWorstScore = root.optInt("tkpMaxWorstScore", 2).coerceIn(1, 4),
                 localTiuSubtopics = root.optJSONArray("localTiuSubtopics")?.let { a -> (0 until a.length()).map { a.getString(it) } }
                     ?: LocalTiu.subtopics,
                 providers = providers

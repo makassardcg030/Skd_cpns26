@@ -1,0 +1,255 @@
+diff --git a/README.md b/README.md
+index a1a8656..e1068fd 100644
+--- a/README.md
++++ b/README.md
+@@ -58,3 +58,4 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
+ - **TIU dibuat kode, bukan AI** (`localTiuSubtopics` di `model_config.json`): berhitung, deret angka, perbandingan kuantitatif, soal cerita, silogisme (diuji semua kemungkinan diagram Venn), analitis (urutan dicari dengan pencacahan), penalaran induktif, dan soal figural bersimbol teks. Kunci dihitung kode sehingga pasti benar dan tidak ambigu; hapus nama submateri dari daftar itu bila ingin kembali memakai AI. Soal TIU buatan AI (bila ada) selalu diverifikasi.
+ - **Kuota kisi-kisi dipaksa kode**: jatah tiap potongan dihitung dari kebutuhan per submateri (target − terkumpul − sedang dikerjakan), nama submateri dari AI disamakan dengan nama resmi, dan kelebihan dibuang. Pemeriksa otomatis membuang soal yang jelas cacat (teks terlalu pendek, pembahasan mengaku kunci tidak pas, angka kunci tidak muncul di pembahasan, pembahasan menjelaskan opsi selain kunci).
+ - **Salinan analisis diperkaya**: tiap soal mencatat `sumber` (penyedia • model atau generator lokal); statistik memuat `cakupan_submateri`, `asal_soal`, serta `kunci_terpanjang_murni` dan `kunci_terpanjang_seri` (seri tidak lagi dihitung sebagai "terpanjang").
++- **Perbaikan dari analisis Batch 2**: (1) penyaring duplikat generator lokal kini membandingkan teks lengkap termasuk simbol (sebelumnya semua soal figural dianggap kembar sehingga hanya 1–3 yang lolos); (2) soal berteks rusak (aksara Mandarin/Kiril, huruf menempel seperti `pesertaRaster`, karakter `|` liar, bahasa Inggris campur, pembahasan hanya "x.") dibuang, dan model yang ≥50% keluarannya rusak dikeluarkan dari rotasi 24 jam (`markGone`); (3) porsi soal TWK/TKP yang kuncinya satu-satunya opsi terpanjang dibatasi `maxKeyLongestFraction` (bawaan 30%); (4) verifikasi TKP juga memeriksa opsi **terburuk** (skor ≤ `tkpMaxWorstScore`) agar gradasi skor tidak absurd; (5) NVIDIA minimax diturunkan prioritasnya.
+diff --git a/app/src/main/assets/model_config.json b/app/src/main/assets/model_config.json
+index ce9f841..88a7939 100644
+--- a/app/src/main/assets/model_config.json
++++ b/app/src/main/assets/model_config.json
+@@ -19,6 +19,8 @@
+   "tkpMinScore": 4,
+   "referenceBudgetChars": 1800,
+   "maxKeyLengthRatio": 1.5,
++  "maxKeyLongestFraction": 0.3,
++  "tkpMaxWorstScore": 2,
+   "localTiuSubtopics": [
+     "Silogisme",
+     "Penalaran Induktif",
+@@ -250,7 +252,8 @@
+         "r1",
+         "reasoner",
+         "exp",
+-        "ultra"
++        "ultra",
++        "minimax"
+       ],
+       "maxCandidates": 6,
+       "seedModels": [
+diff --git a/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt b/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt
+index df1670a..3419f53 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt
+@@ -110,7 +110,12 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
+                 return@forEachIndexed
+             }
+             val picked = q.options[perms[i][shown]]
+-            val agrees = if (cat == QuestionCategory.TKP) picked.score >= config.tkpMinScore else picked.score == 5
++            var agrees = if (cat == QuestionCategory.TKP) picked.score >= config.tkpMinScore else picked.score == 5
++            if (agrees && cat == QuestionCategory.TKP) {
++                // gradasi skor harus masuk akal: opsi terburuk menurut penjawab tidak boleh berskor tinggi
++                val worstShown = readIndex(o, "x")
++                if (worstShown != null && worstShown in 0..4 && q.options[perms[i][worstShown]].score > config.tkpMaxWorstScore) agrees = false
++            }
+             if (agrees) { kept.add(q); verified++ } else dropped++
+         }
+         onStatus("Verifikasi $providerName: $verified cocok, $dropped dibuang, $unverified tak terverifikasi")
+@@ -137,8 +142,8 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
+         if (cat == QuestionCategory.TKP) {
+             sb.append("Untuk setiap soal TKP (karakteristik pribadi ASN), pilih opsi PALING IDEAL menurut nilai ASN BerAKHLAK ")
+             sb.append("(melayani, profesional, berintegritas, solutif, sesuai aturan). ")
+-            sb.append("Tulis analisis singkat di \"w\" (maks 2 kalimat), LALU isi \"b\" = indeks opsi terbaik (A=0 ... E=4).\n")
+-            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"b\":0}]}\n")
++            sb.append("Tulis analisis singkat di \"w\" (maks 2 kalimat), LALU isi \"b\" = indeks opsi terbaik dan \"x\" = indeks opsi PALING BURUK (A=0 ... E=4).\n")
++            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"b\":0,\"x\":3}]}\n")
+         } else {
+             sb.append("Jawab setiap soal pilihan ganda berikut dengan sangat teliti. ")
+             sb.append("Untuk tiap soal tulis penalaran/hitungan singkat di \"w\" (maks 2 kalimat), LALU isi \"a\" = indeks opsi yang benar (A=0 ... E=4). ")
+diff --git a/app/src/main/java/id/cpnshots/app/data/AppConfig.kt b/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
+index d2bcd20..0554c4e 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
+@@ -45,6 +45,10 @@ data class AppConfig(
+     val referenceBudgetChars: Int,
+     /** Opsi benar lebih panjang dari rata-rata pengecoh x kali ini -> soal dibuang (0 = nonaktif). */
+     val maxKeyLengthRatio: Double,
++    /** Batas porsi soal (per kategori AI) yang kuncinya satu-satunya opsi terpanjang; 0 = nonaktif. */
++    val maxKeyLongestFraction: Double,
++    /** Verifikasi TKP: opsi TERBURUK menurut penjawab harus berskor <= ini (menangkap gradasi skor yang aneh). */
++    val tkpMaxWorstScore: Int,
+     /** Submateri TIU yang dibuat oleh KODE (kunci pasti benar), bukan AI. Kosongkan untuk memakai AI. */
+     val localTiuSubtopics: List<String>,
+     val providers: Map<String, ProviderConfig>
+@@ -107,6 +111,8 @@ data class AppConfig(
+                 tkpMinScore = root.optInt("tkpMinScore", 4).coerceIn(1, 5),
+                 referenceBudgetChars = root.optInt("referenceBudgetChars", 1800).coerceIn(300, 6000),
+                 maxKeyLengthRatio = root.optDouble("maxKeyLengthRatio", 1.5).coerceIn(0.0, 5.0),
++                maxKeyLongestFraction = root.optDouble("maxKeyLongestFraction", 0.3).coerceIn(0.0, 1.0),
++                tkpMaxWorstScore = root.optInt("tkpMaxWorstScore", 2).coerceIn(1, 4),
+                 localTiuSubtopics = root.optJSONArray("localTiuSubtopics")?.let { a -> (0 until a.length()).map { a.getString(it) } }
+                     ?: LocalTiu.subtopics,
+                 providers = providers
+diff --git a/app/src/main/java/id/cpnshots/app/data/OptionPolicy.kt b/app/src/main/java/id/cpnshots/app/data/OptionPolicy.kt
+index cad5c2e..3009b76 100644
+--- a/app/src/main/java/id/cpnshots/app/data/OptionPolicy.kt
++++ b/app/src/main/java/id/cpnshots/app/data/OptionPolicy.kt
+@@ -28,6 +28,12 @@ object OptionPolicy {
+         }
+     }
+ 
++    /** Kunci adalah SATU-SATUNYA opsi terpanjang (seri tidak dihitung). */
++    fun keyStrictlyLongest(optionTexts: List<String>, keyIndex: Int): Boolean {
++        val lens = optionTexts.map { it.length }
++        return lens[keyIndex] == lens.max() && lens.count { it == lens[keyIndex] } == 1
++    }
++
+     /**
+      * Panjang opsi kunci dibanding rata-rata panjang pengecoh (1.0 = setara).
+      * Opsi yang sangat pendek (angka, simbol) tidak dinilai karena panjangnya tidak informatif.
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt b/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
+index d37e772..ba0439d 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
+@@ -20,9 +20,40 @@ object QuestionChecks {
+         "menjadi", "oleh", "para", "sedang", "antara"
+     )
+ 
++    private val englishWords = setOf(
++        "the", "and", "of", "to", "in", "is", "that", "for", "with", "as", "by", "on", "this", "are", "from", "be",
++        "an", "it", "at", "which", "or", "can", "was", "have", "has", "its", "their", "reflects", "demonstrates",
++        "shows", "through", "embodies", "while", "because", "when", "where", "rather", "than"
++    )
++    private val glued = Regex("[a-z]{2}[A-Z]{2,}\\b")
++    private val camel = Regex("\\b[a-z]{3,}[A-Z][a-z]+\\b") // "pesertaRaster", "moralTec"
++
++    /**
++     * Teks rusak akibat model yang "bocor" bahasa: aksara asing (Mandarin/Kiril/dll), huruf besar menempel di akhir kata
++     * ("yangERY"), karakter "|" liar, atau campuran bahasa Inggris. Mengembalikan alasan, atau null bila bersih.
++     */
++    fun corruption(q: Question): String? {
++        val joined = (listOf(q.text) + q.options.map { it.text } + q.explanation).joinToString(" ")
++        for (ch in joined) {
++            if (!ch.isLetter()) continue
++            val sc = Character.UnicodeScript.of(ch.code)
++            if (sc != Character.UnicodeScript.LATIN && sc != Character.UnicodeScript.GREEK &&
++                sc != Character.UnicodeScript.COMMON && sc != Character.UnicodeScript.INHERITED
++            ) return "aksara asing ($sc)"
++        }
++        if (glued.containsMatchIn(joined) || camel.containsMatchIn(joined)) return "huruf tersambung rusak"
++        if (q.category != QuestionCategory.TIU && joined.contains('|')) return "karakter | liar"
++        val words = Regex("[A-Za-z]+").findAll(joined).map { it.value.lowercase() }.toList()
++        val en = words.count { it in englishWords }
++        if (words.size >= 20 && en >= 4 && en.toDouble() / words.size >= 0.08) return "bercampur bahasa Inggris"
++        return null
++    }
++
+     /** Alasan soal harus dibuang, atau null bila lolos. */
+     fun problem(q: Question): String? {
++        corruption(q)?.let { return "teks rusak: $it" }
+         if (q.text.trim().length < 35) return "soal terlalu pendek (kemungkinan kata pengganti)"
++        if (q.explanation.trim().length < 20) return "pembahasan terlalu pendek"
+         val opts = q.options.map { it.text.trim().lowercase() }
+         if (opts.any { it.isEmpty() } || opts.toSet().size < opts.size) return "opsi kosong atau kembar"
+ 
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+index 76af061..6fae7f0 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+@@ -78,10 +78,16 @@ class QuestionGenerator(
+             }.toMutableList()
+         }
+ 
++        // Soal figural dibedakan oleh SIMBOL; fingerprint biasa membuang simbol dan menganggap semuanya kembar.
++        fun exactFp(text: String) = text.lowercase().filter { !it.isWhitespace() }
++        val seenExact = HashSet<String>()
++
+         val previousQuestions = previousBatches.flatMap { it.questions }
+         val seen = HashSet<String>()
+         previousQuestions.forEach { seen.add(fingerprint(it.text)) }
+         collected.values.flatten().forEach { seen.add(fingerprint(it.text)) }
++        previousQuestions.forEach { seenExact.add(exactFp(it.text)) }
++        collected.values.flatten().forEach { seenExact.add(exactFp(it.text)) }
+ 
+         val referenceText = repository.getReferenceText()
+         val alive = providers.toMutableList()
+@@ -115,6 +121,14 @@ class QuestionGenerator(
+         fun haveOf(cat: QuestionCategory, name: String) = collected.getValue(cat).count { it.subtopic == name }
+ 
+         var currentRound = 1
++        // Jumlah soal berkunci-opsi-terpanjang yang sudah diterima/dipesan per kategori (termasuk draf sebelumnya).
++        val longestReserved = HashMap<QuestionCategory, Int>().also { m ->
++            QuestionCategory.entries.forEach { cat ->
++                m[cat] = collected.getValue(cat).count { q ->
++                    OptionPolicy.keyStrictlyLongest(q.options.map { it.text }, AnalysisStats.keyIndex(q))
++                }
++            }
++        }
+ 
+         fun buildChunks(): List<Chunk> {
+             val out = mutableListOf<Chunk>()
+@@ -150,7 +164,7 @@ class QuestionGenerator(
+                     attempts++
+                     val d = LocalTiu.generate(name, rnd) ?: break
+                     val q = LocalTiu.toQuestion(d, rnd)
+-                    if (!seen.add(fingerprint(q.text))) continue
++                    if (!seenExact.add(exactFp(q.text))) continue
+                     tiu.add(q); have++; made++
+                 }
+             }
+@@ -226,6 +240,13 @@ class QuestionGenerator(
+                     .take(n)
+ 
+                 // Kuota submateri dipaksa di sini: nama disamakan dengan kisi-kisi, kelebihan dibuang.
++                // Model yang keluarannya rusak (aksara asing, bahasa campur) dikeluarkan dari rotasi (blokir 24 jam).
++                val corrupted = parsed.count { QuestionChecks.corruption(it) != null }
++                if (parsed.size >= 3 && corrupted * 2 >= parsed.size) {
++                    resolver.markGone(pk.provider, result.model)
++                    report("${cat.code}: ${result.model} dikeluarkan ($corrupted dari ${parsed.size} soal rusak)")
++                }
++
+                 val names = planner.enforce(parsed.map { it.subtopic }, quotas) { syllabus.canonical(cat, it) }
+                 var fresh = parsed.mapIndexedNotNull { i, q ->
+                     names[i]?.let { name -> q.copy(subtopic = name, source = "$pName • ${result.model}") }
+@@ -245,6 +266,24 @@ class QuestionGenerator(
+ 
+                 // Buang soal yang opsi benarnya jauh lebih panjang dari pengecoh (mudah ditebak). Hanya bila
+                 // minimal separuh potongan lolos; jika tidak, semuanya diterima supaya pembuatan tidak macet.
++                if (fresh.isNotEmpty() && config.maxKeyLongestFraction > 0 && cat != QuestionCategory.TIU) {
++                    // Batasi porsi soal yang kuncinya selalu opsi terpanjang (mudah ditebak tanpa membaca isinya).
++                    val cap = Math.ceil(cat.targetCount * config.maxKeyLongestFraction).toInt()
++                    fun longest(q: Question) = OptionPolicy.keyStrictlyLongest(q.options.map { it.text }, AnalysisStats.keyIndex(q))
++                    val kept = ArrayList<Question>()
++                    for (q in fresh) {
++                        if (longest(q)) {
++                            if (longestReserved.getValue(cat) >= cap) continue
++                            longestReserved[cat] = longestReserved.getValue(cat) + 1
++                        }
++                        kept.add(q)
++                    }
++                    if (kept.size < fresh.size) {
++                        droppedTotal += fresh.size - kept.size
++                        report("${cat.code}: ${fresh.size - kept.size} soal dibuang (terlalu banyak kunci berupa opsi terpanjang)")
++                        fresh = kept
++                    }
++                }
+                 if (config.maxKeyLengthRatio > 0 && fresh.isNotEmpty()) {
+                     val balanced = fresh.filter { q ->
+                         val key = q.options.indexOfFirst { it.score == q.options.maxOf { o -> o.score } }
+@@ -258,6 +297,7 @@ class QuestionGenerator(
+                 }
+ 
+                 if (fresh.isEmpty()) {
++                    if (parsed.isNotEmpty()) return // soal ada tetapi semuanya disaring; putaran berikut membuat ulang
+                     lastError = AiException("$pName mengembalikan soal ${cat.code} yang tidak valid.")
+                     continue // coba penyedia berikutnya
+                 }
+@@ -282,6 +322,15 @@ class QuestionGenerator(
+                         onStatus = { msg -> report("${cat.code}: $msg") }
+                     )
+                     accepted = v.kept
++                    if (cat != QuestionCategory.TIU) {
++                        // soal berkunci-terpanjang yang gugur verifikasi melepas jatahnya
++                        val gone = fresh.filter { it !in v.kept }
++                        gone.forEach {
++                            if (OptionPolicy.keyStrictlyLongest(it.options.map { o -> o.text }, AnalysisStats.keyIndex(it))) {
++                                longestReserved[cat] = (longestReserved.getValue(cat) - 1).coerceAtLeast(0)
++                            }
++                        }
++                    }
+                     verifiedTotal += v.verified
+                     droppedTotal += v.dropped
+                     unverifiedTotal += v.unverified

@@ -20,9 +20,40 @@ object QuestionChecks {
         "menjadi", "oleh", "para", "sedang", "antara"
     )
 
+    private val englishWords = setOf(
+        "the", "and", "of", "to", "in", "is", "that", "for", "with", "as", "by", "on", "this", "are", "from", "be",
+        "an", "it", "at", "which", "or", "can", "was", "have", "has", "its", "their", "reflects", "demonstrates",
+        "shows", "through", "embodies", "while", "because", "when", "where", "rather", "than"
+    )
+    private val glued = Regex("[a-z]{2}[A-Z]{2,}\\b")
+    private val camel = Regex("\\b[a-z]{3,}[A-Z][a-z]+\\b") // "pesertaRaster", "moralTec"
+
+    /**
+     * Teks rusak akibat model yang "bocor" bahasa: aksara asing (Mandarin/Kiril/dll), huruf besar menempel di akhir kata
+     * ("yangERY"), karakter "|" liar, atau campuran bahasa Inggris. Mengembalikan alasan, atau null bila bersih.
+     */
+    fun corruption(q: Question): String? {
+        val joined = (listOf(q.text) + q.options.map { it.text } + q.explanation).joinToString(" ")
+        for (ch in joined) {
+            if (!ch.isLetter()) continue
+            val sc = Character.UnicodeScript.of(ch.code)
+            if (sc != Character.UnicodeScript.LATIN && sc != Character.UnicodeScript.GREEK &&
+                sc != Character.UnicodeScript.COMMON && sc != Character.UnicodeScript.INHERITED
+            ) return "aksara asing ($sc)"
+        }
+        if (glued.containsMatchIn(joined) || camel.containsMatchIn(joined)) return "huruf tersambung rusak"
+        if (q.category != QuestionCategory.TIU && joined.contains('|')) return "karakter | liar"
+        val words = Regex("[A-Za-z]+").findAll(joined).map { it.value.lowercase() }.toList()
+        val en = words.count { it in englishWords }
+        if (words.size >= 20 && en >= 4 && en.toDouble() / words.size >= 0.08) return "bercampur bahasa Inggris"
+        return null
+    }
+
     /** Alasan soal harus dibuang, atau null bila lolos. */
     fun problem(q: Question): String? {
+        corruption(q)?.let { return "teks rusak: $it" }
         if (q.text.trim().length < 35) return "soal terlalu pendek (kemungkinan kata pengganti)"
+        if (q.explanation.trim().length < 20) return "pembahasan terlalu pendek"
         val opts = q.options.map { it.text.trim().lowercase() }
         if (opts.any { it.isEmpty() } || opts.toSet().size < opts.size) return "opsi kosong atau kembar"
 
