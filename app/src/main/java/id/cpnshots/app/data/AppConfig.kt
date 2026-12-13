@@ -45,6 +45,8 @@ data class AppConfig(
     val referenceBudgetChars: Int,
     /** Opsi benar lebih panjang dari rata-rata pengecoh x kali ini -> soal dibuang (0 = nonaktif). */
     val maxKeyLengthRatio: Double,
+    /** Submateri TIU yang dibuat oleh KODE (kunci pasti benar), bukan AI. Kosongkan untuk memakai AI. */
+    val localTiuSubtopics: List<String>,
     val providers: Map<String, ProviderConfig>
 ) {
     companion object {
@@ -105,6 +107,8 @@ data class AppConfig(
                 tkpMinScore = root.optInt("tkpMinScore", 4).coerceIn(1, 5),
                 referenceBudgetChars = root.optInt("referenceBudgetChars", 1800).coerceIn(300, 6000),
                 maxKeyLengthRatio = root.optDouble("maxKeyLengthRatio", 1.5).coerceIn(0.0, 5.0),
+                localTiuSubtopics = root.optJSONArray("localTiuSubtopics")?.let { a -> (0 until a.length()).map { a.getString(it) } }
+                    ?: LocalTiu.subtopics,
                 providers = providers
             )
         }
@@ -132,6 +136,17 @@ class Syllabus(
     }
 
     fun rule(category: QuestionCategory): String = rules[category].orEmpty()
+
+    /** Target soal per submateri (urutan sesuai kisi-kisi): nama -> jumlah. */
+    fun targets(category: QuestionCategory): LinkedHashMap<String, Int> {
+        val m = LinkedHashMap<String, Int>()
+        subtopics[category].orEmpty().forEach { m[it.name] = (m[it.name] ?: 0) + it.count }
+        return m
+    }
+
+    /** Nama submateri resmi untuk tulisan AI (mis. "Profesionalisme:2" -> "Profesionalisme"), atau null. */
+    fun canonical(category: QuestionCategory, raw: String): String? =
+        SubtopicNames.canonical(raw, targets(category).keys)
 
     private val refByName: Map<String, String> =
         subtopics.values.flatten().filter { it.ref.isNotBlank() }.associate { it.name to it.ref }

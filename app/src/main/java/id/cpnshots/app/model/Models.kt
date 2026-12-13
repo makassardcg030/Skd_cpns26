@@ -56,7 +56,9 @@ data class Question(
     val subtopic: String,
     val text: String,
     val options: List<QuestionOption>,
-    val explanation: String
+    val explanation: String,
+    /** Asal soal untuk analisis, mis. "Groq • llama-3.3-70b" atau "Generator lokal (kode)". Kosong = tidak diketahui. */
+    val source: String = ""
 )
 
 /** Draf batch yang sedang dibuat bertahap (tersimpan per potongan, bisa dilanjutkan setelah dijeda/gagal). */

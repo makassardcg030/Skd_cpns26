@@ -42,7 +42,7 @@ class QuestionGenerator(
 ) {
     private val systemPrompt = "Kamu pembuat soal SKD CPNS HOTS yang teliti. Balas hanya JSON valid, tanpa teks lain."
 
-    private data class Chunk(val cat: QuestionCategory, val start: Int, val n: Int)
+    private data class Chunk(val cat: QuestionCategory, val n: Int)
 
     private val verifier = AnswerVerifier(client, config)
 
@@ -69,6 +69,14 @@ class QuestionGenerator(
             collected[cat] = draft?.questions?.filter { it.category == cat }?.toMutableList() ?: mutableListOf()
         }
         fun done() = collected.values.sumOf { it.size }
+
+        // Samakan nama submateri pada draf lama (mis. "Profesionalisme:2") dengan nama resmi kisi-kisi.
+        for (cat in QuestionCategory.entries) {
+            collected[cat] = collected.getValue(cat).map { q ->
+                val c = syllabus.canonical(cat, q.subtopic)
+                if (c != null && c != q.subtopic) q.copy(subtopic = c) else q
+            }.toMutableList()
+        }
 
         val previousQuestions = previousBatches.flatMap { it.questions }
         val seen = HashSet<String>()
@@ -101,35 +109,75 @@ class QuestionGenerator(
             report("${p.shortName} diistirahatkan: $reason")
         }
 
+        // Kebutuhan per submateri = target kisi-kisi - terkumpul - sedang dikerjakan potongan lain (lihat QuotaPlanner).
+        val targets = QuestionCategory.entries.associateWith { syllabus.targets(it) }
+        val planners = QuestionCategory.entries.associateWith { QuotaPlanner(targets.getValue(it)) }
+        fun haveOf(cat: QuestionCategory, name: String) = collected.getValue(cat).count { it.subtopic == name }
+
+        var currentRound = 1
+
         fun buildChunks(): List<Chunk> {
             val out = mutableListOf<Chunk>()
             for (cat in QuestionCategory.entries) {
-                var start = collected.getValue(cat).size
-                while (start < cat.targetCount) {
-                    val n = minOf(config.chunkSize, cat.targetCount - start)
-                    out.add(Chunk(cat, start, n))
-                    start += n
+                var left = cat.targetCount - collected.getValue(cat).size
+                if (currentRound >= 2 && left > 0) {
+                    // Putaran ulang: satu potongan per submateri yang masih kurang (prompt satu topik tidak bisa salah paham).
+                    val needy = targets.getValue(cat).count { (name, t) -> t - haveOf(cat, name) > 0 }
+                    repeat(needy) { out.add(Chunk(cat, config.chunkSize)) }
+                    continue
+                }
+                while (left > 0) {
+                    val n = minOf(config.chunkSize, left)
+                    out.add(Chunk(cat, n))
+                    left -= n
                 }
             }
             return out
+        }
+
+        // TIU yang jawabannya bisa dihitung dibuat oleh KODE: kunci pasti benar, tanpa kuota AI.
+        run {
+            val localSubs = config.localTiuSubtopics.filter { LocalTiu.supports(it) }.toSet()
+            if (localSubs.isEmpty()) return@run
+            val tiu = collected.getValue(QuestionCategory.TIU)
+            val rnd = Random(System.nanoTime())
+            var made = 0
+            for ((name, target) in targets.getValue(QuestionCategory.TIU)) {
+                if (name !in localSubs) continue
+                var have = haveOf(QuestionCategory.TIU, name)
+                var attempts = 0
+                while (have < target && attempts < target * 40) {
+                    attempts++
+                    val d = LocalTiu.generate(name, rnd) ?: break
+                    val q = LocalTiu.toQuestion(d, rnd)
+                    if (!seen.add(fingerprint(q.text))) continue
+                    tiu.add(q); have++; made++
+                }
+            }
+            if (made > 0) {
+                withContext(Dispatchers.IO) { repository.saveDraft(DraftBatch(batchNumber, collected.values.flatten())) }
+                report("TIU: $made soal dibuat oleh generator lokal (kunci dihitung kode)")
+            }
         }
 
         suspend fun runChunk(chunk: Chunk, rotation: Int) {
             currentCoroutineContext().ensureActive()
             val cat = chunk.cat
             val list = collected.getValue(cat)
-            val slice = syllabus.plan(cat).let { plan ->
-                val from = chunk.start.coerceAtMost(plan.size)
-                plan.subList(from, minOf(from + chunk.n, plan.size))
-            }
-            val quotas = slice.groupingBy { it }.eachCount()
+            val planner = planners.getValue(cat)
+            val quotas = planner.reserve({ haveOf(cat, it) }, chunk.n, single = currentRound >= 2)
+            if (quotas.isEmpty()) return
+            val n = quotas.values.sum() // jumlah soal yang benar-benar dipesan (bisa kurang dari chunk.n)
+            var released = false
+            fun releaseOnce() { if (!released) { released = true; planner.release(quotas) } }
+            try {
             val avoid = (previousQuestions.filter { it.category == cat } + list)
                 .takeLast(config.avoidCount)
                 .map { it.text.replace('\n', ' ').take(55) }
             val reference = ReferenceText.select(
                 referenceText, quotas.keys, syllabus.refsFor(quotas.keys), config.referenceBudgetChars
             )
-            val prompt = buildPrompt(cat, chunk.n, batchNumber, quotas, avoid, reference)
+            val prompt = buildPrompt(cat, n, batchNumber, quotas, avoid, reference)
 
             // Urutan penyedia untuk potongan ini: mulai dari giliran [rotation], lalu sisanya sebagai cadangan.
             val snapshot = alive.toList()
@@ -149,7 +197,7 @@ class QuestionGenerator(
                             apiKey = pk.apiKey,
                             system = systemPrompt,
                             prompt = prompt,
-                            maxTokens = minOf(config.maxOutputTokens, chunk.n * config.tokensPerQuestion + 300),
+                            maxTokens = minOf(config.maxOutputTokens, n * config.tokensPerQuestion + 300),
                             onModel = { m ->
                                 currentModel = m
                                 currentProvider = pName
@@ -173,9 +221,27 @@ class QuestionGenerator(
                 currentModel = result.model
                 currentProvider = pName
 
-                var fresh = QuestionParser.parse(result.text, cat)
+                val parsed = QuestionParser.parse(result.text, cat)
                     .filter { seen.add(fingerprint(it.text)) }
-                    .take(chunk.n)
+                    .take(n)
+
+                // Kuota submateri dipaksa di sini: nama disamakan dengan kisi-kisi, kelebihan dibuang.
+                val names = planner.enforce(parsed.map { it.subtopic }, quotas) { syllabus.canonical(cat, it) }
+                var fresh = parsed.mapIndexedNotNull { i, q ->
+                    names[i]?.let { name -> q.copy(subtopic = name, source = "$pName • ${result.model}") }
+                }
+                if (fresh.size < parsed.size) {
+                    droppedTotal += parsed.size - fresh.size
+                    report("${cat.code}: ${parsed.size - fresh.size} soal dibuang (submateri di luar kuota kisi-kisi)")
+                }
+
+                // Pemeriksa otomatis: soal yang jelas cacat (kata pengganti, pembahasan mengaku salah, angka kunci hilang).
+                val checked = fresh.filter { QuestionChecks.problem(it) == null }
+                if (checked.size < fresh.size) {
+                    droppedTotal += fresh.size - checked.size
+                    report("${cat.code}: ${fresh.size - checked.size} soal dibuang (cacat terdeteksi pemeriksa otomatis)")
+                    fresh = checked
+                }
 
                 // Buang soal yang opsi benarnya jauh lebih panjang dari pengecoh (mudah ditebak). Hanya bila
                 // minimal separuh potongan lolos; jika tidak, semuanya diterima supaya pembuatan tidak macet.
@@ -199,7 +265,8 @@ class QuestionGenerator(
 
                 // Verifikasi kunci jawaban oleh AI independen (diutamakan penyedia lain).
                 var accepted = fresh
-                if (verifyAnswers && (cat != QuestionCategory.TKP || config.verifyTkp)) {
+                // TIU selalu diverifikasi (AI sering salah hitung/logika), terlepas dari saklar verifikasi.
+                if ((verifyAnswers || cat == QuestionCategory.TIU) && (cat != QuestionCategory.TKP || config.verifyTkp)) {
                     report("${cat.code}: memverifikasi ${fresh.size} jawaban dengan AI independen...")
                     val others = alive.filter { it.provider != pk.provider }
                     val shift = if (others.isEmpty()) 0 else Math.floorMod(rotation, others.size)
@@ -224,6 +291,7 @@ class QuestionGenerator(
                     if (accepted.isEmpty()) return
                 }
                 list.addAll(accepted)
+                releaseOnce()
                 saveMutex.withLock {
                     val snap = DraftBatch(batchNumber, collected.values.flatten())
                     withContext(Dispatchers.IO) { repository.saveDraft(snap) }
@@ -231,9 +299,13 @@ class QuestionGenerator(
                 report("${cat.code}: ${list.size}/${cat.targetCount} soal tersimpan")
                 return
             }
+            } finally {
+                releaseOnce()
+            }
         }
 
         for (round in 1..config.maxRounds) {
+            currentRound = round
             val chunks = buildChunks()
             if (chunks.isEmpty()) break
             val before = done()
@@ -268,14 +340,14 @@ class QuestionGenerator(
             }
         }
 
-        val creator = if (used.isNotEmpty()) {
-            used.entries.joinToString(" + ") { "${it.key} • ${it.value}" }
-        } else {
-            providers.joinToString(" + ") { it.provider.displayName }
+        val localCount = questions.count { it.source == LocalTiu.SOURCE }
+        val creator = when {
+            used.isNotEmpty() -> used.entries.joinToString(" + ") { "${it.key} • ${it.value}" }
+            localCount > 0 -> LocalTiu.SOURCE
+            else -> providers.joinToString(" + ") { it.provider.displayName }
         }
         val rotateNote = if (used.size > 1) " • rotasi ${used.size} penyedia" else ""
         val verifyNote = when {
-            !verifyAnswers -> ""
             verifiedTotal > 0 -> " • $verifiedTotal soal terverifikasi silang" +
                 (if (unverifiedTotal > 0) ", $unverifiedTotal belum terverifikasi" else "")
             unverifiedTotal > 0 -> " • verifikasi tidak tersedia"
@@ -286,6 +358,7 @@ class QuestionGenerator(
             title = "Batch $batchNumber — Tryout SKD HOTS Online",
             sourceRef = "https://rekrutmencpns.id/materi#materi",
             createdBy = "$creator$rotateNote (Online Generator)$verifyNote" +
+                (if (localCount > 0 && used.isNotEmpty()) " • $localCount soal TIU dibuat generator lokal (kunci dihitung kode)" else "") +
                 (if (referenceText.isNotBlank()) " • dengan acuan tempelan pengguna" else ""),
             questions = questions
         )
@@ -310,8 +383,8 @@ class QuestionGenerator(
         val sb = StringBuilder()
         sb.append("Buat $n soal HOTS ${cat.code} (${cat.fullName}) SKD CPNS 2026, Batch $batchNumber. ")
         sb.append("Bahasa Indonesia baku, tingkat sulit tinggi, 5 opsi.\n")
-        sb.append("Submateri:jumlah -> ")
-        sb.append(quotas.entries.joinToString("; ") { "${it.key}:${it.value}" })
+        sb.append("Submateri (isi \"s\" PERSIS salah satu nama ini, tanpa angka): ")
+        sb.append(quotas.entries.joinToString("; ") { "${it.key} (${it.value} soal)" })
         sb.append("\n")
         val refs = syllabus.refsFor(quotas.keys)
         if (refs.isNotEmpty()) sb.append("Acuan kisi-kisi resmi SKD 2026 (patuhi cakupannya): ").append(refs).append("\n")
@@ -337,6 +410,9 @@ class QuestionGenerator(
         } else {
             sb.append("Tulis \"w\" (penalaran/hitungan sampai jawaban PASTI) SEBELUM \"a\"; \"a\" harus hasil dari \"w\", jangan menebak. ")
             sb.append("Tepat SATU opsi benar dan empat pengecoh harus pasti salah; hindari soal ambigu atau berbasis opini. ")
+            if (cat == QuestionCategory.TIU) {
+                sb.append("Untuk hitungan, \"e\" WAJIB memuat hasil akhir persis seperti tertulis pada opsi benar, tanpa koreksi, tanpa kata terdekat/seharusnya; jika hasil hitungan tidak ada di opsi, perbaiki opsinya, jangan memilih yang mendekati. ")
+            }
             sb.append("\"e\" membenarkan HANYA opsi pada \"a\" dan DIAKHIRI persis: \"Jawaban: <huruf>\" ")
             sb.append("(huruf = urutan opsi pada \"o\", A=pertama, sesuai indeks \"a\").\n")
         }

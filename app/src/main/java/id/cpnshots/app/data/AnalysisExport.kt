@@ -59,7 +59,10 @@ object AnalysisExport {
             st.put(cat.code, JSONObject().apply {
                 put("jumlah", s.total)
                 put("posisi_kunci", JSONObject(s.keyPosition as Map<*, *>))
-                put("kunci_terpanjang", s.keyLongest)
+                put("kunci_terpanjang_murni", s.keyLongest)
+                put("kunci_terpanjang_seri", s.keyTied)
+                put("cakupan_submateri", JSONObject(s.subtopicCount as Map<*, *>))
+                put("asal_soal", JSONObject(s.sourceCount as Map<*, *>))
                 put("median_rasio_panjang_kunci_vs_pengecoh", Math.round(s.medianKeyLengthRatio * 100) / 100.0)
                 put("pengecoh_berkata_mutlak", s.absoluteWordDistractors)
                 put("jumlah_pengecoh", s.distractorTotal)
@@ -75,6 +78,7 @@ object AnalysisExport {
                 put("no", q.number)
                 put("kategori", q.category.code)
                 put("submateri", q.subtopic)
+                put("sumber", q.source.ifBlank { "(tidak tercatat)" })
                 put("soal", q.text)
                 put("opsi", JSONArray().apply {
                     q.options.forEach { o ->

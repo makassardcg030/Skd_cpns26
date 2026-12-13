@@ -232,7 +232,8 @@ class BatchRepository(private val context: Context) {
             subtopic = qObj.optString("subtopic", ""),
             text = qObj.getString("text"),
             options = options,
-            explanation = qObj.getString("explanation")
+            explanation = qObj.getString("explanation"),
+            source = qObj.optString("source", "")
         )
     }
 
@@ -244,6 +245,7 @@ class BatchRepository(private val context: Context) {
         qObj.put("subtopic", q.subtopic)
         qObj.put("text", q.text)
         qObj.put("explanation", q.explanation)
+        if (q.source.isNotEmpty()) qObj.put("source", q.source)
         val oArr = JSONArray()
         q.options.forEach { opt ->
             val oObj = JSONObject()

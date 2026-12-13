@@ -13,8 +13,15 @@ object AnalysisStats {
     data class CategoryStats(
         val total: Int,
         val keyPosition: Map<String, Int>,
+        /** Kunci SATU-SATUNYA yang terpanjang (seri tidak dihitung; opsi angka sama panjang sering seri). */
         val keyLongest: Int,
+        /** Kunci terpanjang tetapi seri dengan opsi lain. */
+        val keyTied: Int,
         val medianKeyLengthRatio: Double,
+        /** Jumlah soal per submateri, untuk memeriksa cakupan kisi-kisi. */
+        val subtopicCount: Map<String, Int>,
+        /** Jumlah soal per asal (penyedia • model, atau generator lokal). */
+        val sourceCount: Map<String, Int>,
         val absoluteWordDistractors: Int,
         val distractorTotal: Int,
         /** Rata-rata korelasi skor~panjang opsi; hanya untuk TKP (null untuk kategori lain). */
@@ -35,6 +42,7 @@ object AnalysisStats {
     private fun categoryStats(cat: QuestionCategory, qs: List<Question>): CategoryStats {
         val pos = linkedMapOf("A" to 0, "B" to 0, "C" to 0, "D" to 0, "E" to 0)
         var longest = 0
+        var tied = 0
         var absoluteCount = 0
         var distractors = 0
         val ratios = mutableListOf<Double>()
@@ -44,8 +52,9 @@ object AnalysisStats {
             val label = q.options[k].label
             pos[label] = (pos[label] ?: 0) + 1
             val lens = q.options.map { it.text.length }
-            if (lens[k] == lens.max()) longest++
-            ratios.add(OptionPolicy.keyLengthRatio(q.options.map { it.text }, k))
+            if (lens[k] == lens.max()) { if (lens.count { it == lens[k] } == 1) longest++ else tied++ }
+            val others = lens.filterIndexed { i, _ -> i != k }.average()
+            ratios.add(if (others > 0) lens[k] / others else 1.0)
             q.options.forEachIndexed { i, o ->
                 if (i != k) {
                     distractors++
@@ -58,7 +67,10 @@ object AnalysisStats {
             total = qs.size,
             keyPosition = pos,
             keyLongest = longest,
+            keyTied = tied,
             medianKeyLengthRatio = median(ratios),
+            subtopicCount = qs.groupingBy { it.subtopic.ifBlank { "(tanpa submateri)" } }.eachCount(),
+            sourceCount = qs.groupingBy { it.source.ifBlank { "(tidak tercatat)" } }.eachCount(),
             absoluteWordDistractors = absoluteCount,
             distractorTotal = distractors,
             scoreLengthCorrelation = if (cat == QuestionCategory.TKP && correlations.isNotEmpty()) correlations.average() else null
