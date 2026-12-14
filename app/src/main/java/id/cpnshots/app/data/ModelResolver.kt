@@ -40,7 +40,7 @@ class ModelResolver(
     }
 
     /** Model tidak ada / tidak boleh dipakai akun ini (404): blokir lama. */
-    fun markGone(provider: AiProvider, model: String, hours: Int = config.goneCooldownHours) {
+    fun markGone(provider: AiProvider, model: String, hours: Long = config.goneCooldownHours) {
         val o = goneMap(provider)
         o.put(model, now() + hours * 3_600_000L)
         prefs.edit().putString("gone_${provider.id}", o.toString()).apply()
@@ -71,7 +71,7 @@ class ModelResolver(
         val blocked = QualityTracker.unreliable(g, b, config.unreliableMinSamples, config.unreliableBadRatio)
         if (blocked) {
             all.remove(key)
-            markGone(provider, model, config.unreliableCooldownHours)
+            markGone(provider, model, config.unreliableCooldownHours.toLong())
         } else {
             all.put(key, JSONArray().put(g).put(b))
         }
