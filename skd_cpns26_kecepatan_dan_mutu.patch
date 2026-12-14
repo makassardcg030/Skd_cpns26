@@ -1,0 +1,545 @@
+diff --git a/README.md b/README.md
+index e1068fd..176261b 100644
+--- a/README.md
++++ b/README.md
+@@ -59,3 +59,6 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
+ - **Kuota kisi-kisi dipaksa kode**: jatah tiap potongan dihitung dari kebutuhan per submateri (target − terkumpul − sedang dikerjakan), nama submateri dari AI disamakan dengan nama resmi, dan kelebihan dibuang. Pemeriksa otomatis membuang soal yang jelas cacat (teks terlalu pendek, pembahasan mengaku kunci tidak pas, angka kunci tidak muncul di pembahasan, pembahasan menjelaskan opsi selain kunci).
+ - **Salinan analisis diperkaya**: tiap soal mencatat `sumber` (penyedia • model atau generator lokal); statistik memuat `cakupan_submateri`, `asal_soal`, serta `kunci_terpanjang_murni` dan `kunci_terpanjang_seri` (seri tidak lagi dihitung sebagai "terpanjang").
+ - **Perbaikan dari analisis Batch 2**: (1) penyaring duplikat generator lokal kini membandingkan teks lengkap termasuk simbol (sebelumnya semua soal figural dianggap kembar sehingga hanya 1–3 yang lolos); (2) soal berteks rusak (aksara Mandarin/Kiril, huruf menempel seperti `pesertaRaster`, karakter `|` liar, bahasa Inggris campur, pembahasan hanya "x.") dibuang, dan model yang ≥50% keluarannya rusak dikeluarkan dari rotasi 24 jam (`markGone`); (3) porsi soal TWK/TKP yang kuncinya satu-satunya opsi terpanjang dibatasi `maxKeyLongestFraction` (bawaan 30%); (4) verifikasi TKP juga memeriksa opsi **terburuk** (skor ≤ `tkpMaxWorstScore`) agar gradasi skor tidak absurd; (5) NVIDIA minimax diturunkan prioritasnya.
++- **Lebih cepat & tidak macet**: saat ada penyedia lain sebagai cadangan, kena batas laju/server sibuk TIDAK lagi membuat aplikasi menunggu (model ditandai sibuk dan potongan langsung pindah penyedia); satu penyedia dibatasi `providerBudgetSec` (150 dtk) per panggilan; potongan dibagi menurut KECEPATAN teramati (detik/soal, disimpan lintas sesi) sehingga penyedia lambat kebagian sedikit; potongan diperkecil (`chunkSize` 6) dengan keluaran lebih ringkas.
++- **Model yang konsisten tidak sesuai diabaikan**: tiap model dilacak (soal layak vs cacat: teks rusak, pemeriksa otomatis, pembahasan kosong, gugur verifikasi, keluaran tak terbaca). Bila ≥`unreliableMinSamples` soal dan ≥`unreliableBadRatio` cacat, model diblokir `unreliableCooldownHours` jam. Verifikator juga menandai kata yang tidak ada/kalimat tidak wajar.
++- **Variasi TIU**: tiap soal lokal dipilih dari beberapa kandidat dengan jenis (templat) yang paling jarang dipakai; kumpulannya saat ini 41 jenis soal. `createdBy` kini dihitung dari sumber tiap soal, sehingga benar juga setelah pause lalu lanjut.
+diff --git a/app/src/main/assets/model_config.json b/app/src/main/assets/model_config.json
+index 88a7939..62c9cbf 100644
+--- a/app/src/main/assets/model_config.json
++++ b/app/src/main/assets/model_config.json
+@@ -1,10 +1,10 @@
+ {
+-  "chunkSize": 8,
++  "chunkSize": 6,
+   "avoidCount": 8,
+   "staggerMs": 400,
+-  "requestTimeoutSec": 100,
++  "requestTimeoutSec": 80,
+   "temperature": 0.9,
+-  "tokensPerQuestion": 800,
++  "tokensPerQuestion": 700,
+   "maxOutputTokens": 8192,
+   "disableGeminiThinking": true,
+   "modelCacheHours": 12,
+@@ -21,6 +21,10 @@
+   "maxKeyLengthRatio": 1.5,
+   "maxKeyLongestFraction": 0.3,
+   "tkpMaxWorstScore": 2,
++  "providerBudgetSec": 150,
++  "unreliableMinSamples": 12,
++  "unreliableBadRatio": 0.6,
++  "unreliableCooldownHours": 72,
+   "localTiuSubtopics": [
+     "Silogisme",
+     "Penalaran Induktif",
+diff --git a/app/src/main/java/id/cpnshots/app/data/AiClient.kt b/app/src/main/java/id/cpnshots/app/data/AiClient.kt
+index 474f403..6d9b6d7 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AiClient.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AiClient.kt
+@@ -56,6 +56,13 @@ class AiClient(
+         maxTokens: Int,
+         excludeModel: String? = null,
+         onModel: (String) -> Unit = {},
++        /**
++         * false = ada penyedia lain sebagai cadangan: jangan menunggu lama saat kena batas laju / server sibuk,
++         * tandai model sibuk dan segera menyerah supaya penyedia lain mengambil alih.
++         */
++        patient: Boolean = true,
++        /** > 0 = batas waktu total (detik) untuk semua percobaan model pada penyedia ini. */
++        budgetSec: Int = 0,
+         onStatus: (String) -> Unit
+     ): AiResult {
+         val key = apiKey.trim()
+@@ -66,8 +73,11 @@ class AiClient(
+         var sawBusy = false
+         var sawQuota = false
+         var sawGone = false
++        val startedNs = System.nanoTime()
++        fun overBudget() = budgetSec > 0 && (System.nanoTime() - startedNs) / 1_000_000_000L >= budgetSec
+ 
+         for (round in 0 until 2) {
++            if (overBudget()) { sawBusy = true; break }
+             val all = resolver.candidates(provider, key, forceRefresh = round > 0)
+             // Untuk verifikasi: utamakan model BERBEDA dari pembuat soal (lebih independen).
+             val candidates = if (excludeModel != null) {
+@@ -81,9 +91,10 @@ class AiClient(
+             }
+             for (model in candidates) {
+                 currentCoroutineContext().ensureActive()
++                if (overBudget()) { sawBusy = true; break }
+                 onModel(model)
+                 onStatus("Memakai $model")
+-                when (val r = tryModel(provider, key, model, system, prompt, maxTokens, onStatus)) {
++                when (val r = tryModel(provider, key, model, system, prompt, maxTokens, patient, onStatus)) {
+                     is Attempt.Ok -> {
+                         resolver.markGood(provider, model)
+                         return AiResult(r.text, model)
+@@ -118,6 +129,7 @@ class AiClient(
+         system: String,
+         prompt: String,
+         maxTokens: Int,
++        patient: Boolean,
+         onStatus: (String) -> Unit
+     ): Attempt {
+         var attempt = 0
+@@ -210,10 +222,20 @@ class AiClient(
+                         resolver.markBusy(provider, model)
+                         return Attempt.Skip(Kind.QUOTA)
+                     }
++                    if (!patient) { // ada penyedia lain: jangan menunggu, serahkan ke mereka
++                        resolver.markBusy(provider, model)
++                        onStatus("Batas permintaan ($model), pindah penyedia...")
++                        return Attempt.Skip(Kind.BUSY)
++                    }
+                     attempt++
+                     backoff(attempt, res.retryAfterSec, body, onStatus, "Batas permintaan ($model)")
+                 }
+                 408, 500, 502, 503, 504 -> {
++                    if (!patient) {
++                        resolver.markBusy(provider, model)
++                        onStatus("Server sibuk $code ($model), pindah penyedia...")
++                        return Attempt.Skip(Kind.BUSY)
++                    }
+                     attempt++
+                     backoff(attempt, res.retryAfterSec, body, onStatus, "Server sibuk $code ($model)")
+                 }
+diff --git a/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt b/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt
+index 3419f53..9d9fcdd 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AnswerVerifier.kt
+@@ -58,6 +58,8 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
+                         prompt = prompt,
+                         maxTokens = questions.size * config.verifyTokensPerQuestion + 200,
+                         excludeModel = if (c.provider == generatorProvider) generatorModel else null,
++                        patient = candidates.size <= 1,
++                        budgetSec = if (candidates.size > 1) config.providerBudgetSec else 0,
+                         onStatus = onStatus
+                     )
+                 }
+@@ -105,6 +107,10 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
+                 kept.add(q); unverified++
+                 return@forEachIndexed
+             }
++            if (readIndex(o, "g") == 1) { // bahasa rusak / kata tidak ada menurut verifikator
++                dropped++
++                return@forEachIndexed
++            }
+             if (shown !in 0..4) { // -1 = penjawab menilai soal ambigu / tidak ada jawaban pasti
+                 dropped++
+                 return@forEachIndexed
+@@ -143,12 +149,14 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
+             sb.append("Untuk setiap soal TKP (karakteristik pribadi ASN), pilih opsi PALING IDEAL menurut nilai ASN BerAKHLAK ")
+             sb.append("(melayani, profesional, berintegritas, solutif, sesuai aturan). ")
+             sb.append("Tulis analisis singkat di \"w\" (maks 2 kalimat), LALU isi \"b\" = indeks opsi terbaik dan \"x\" = indeks opsi PALING BURUK (A=0 ... E=4).\n")
+-            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"b\":0,\"x\":3}]}\n")
++            sb.append("Tambahkan \"g\" = 1 bila soal/opsi memuat kata yang tidak ada, teks rusak, atau kalimat yang tidak wajar berbahasa Indonesia; selain itu 0.\n")
++            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"b\":0,\"x\":3,\"g\":0}]}\n")
+         } else {
+             sb.append("Jawab setiap soal pilihan ganda berikut dengan sangat teliti. ")
+             sb.append("Untuk tiap soal tulis penalaran/hitungan singkat di \"w\" (maks 2 kalimat), LALU isi \"a\" = indeks opsi yang benar (A=0 ... E=4). ")
+             sb.append("Jika tidak ada opsi yang benar atau lebih dari satu opsi benar, isi \"a\" = -1.\n")
+-            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"a\":0}]}\n")
++            sb.append("Tambahkan \"g\" = 1 bila soal/opsi memuat kata yang tidak ada, teks rusak, atau kalimat yang tidak wajar berbahasa Indonesia; selain itu 0.\n")
++            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"a\":0,\"g\":0}]}\n")
+         }
+         questions.forEachIndexed { i, q ->
+             sb.append("\n${i + 1}) ").append(q.text.replace('\n', ' ')).append('\n')
+diff --git a/app/src/main/java/id/cpnshots/app/data/AppConfig.kt b/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
+index 0554c4e..2f142da 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AppConfig.kt
+@@ -47,6 +47,12 @@ data class AppConfig(
+     val maxKeyLengthRatio: Double,
+     /** Batas porsi soal (per kategori AI) yang kuncinya satu-satunya opsi terpanjang; 0 = nonaktif. */
+     val maxKeyLongestFraction: Double,
++    /** Batas waktu total satu penyedia untuk satu panggilan (semua percobaan model) bila ada penyedia lain sebagai cadangan. */
++    val providerBudgetSec: Int,
++    /** Model dianggap tidak andal bila minimal sekian soal terhitung dan sekian persen cacat; lalu diabaikan. */
++    val unreliableMinSamples: Int,
++    val unreliableBadRatio: Double,
++    val unreliableCooldownHours: Int,
+     /** Verifikasi TKP: opsi TERBURUK menurut penjawab harus berskor <= ini (menangkap gradasi skor yang aneh). */
+     val tkpMaxWorstScore: Int,
+     /** Submateri TIU yang dibuat oleh KODE (kunci pasti benar), bukan AI. Kosongkan untuk memakai AI. */
+@@ -112,6 +118,10 @@ data class AppConfig(
+                 referenceBudgetChars = root.optInt("referenceBudgetChars", 1800).coerceIn(300, 6000),
+                 maxKeyLengthRatio = root.optDouble("maxKeyLengthRatio", 1.5).coerceIn(0.0, 5.0),
+                 maxKeyLongestFraction = root.optDouble("maxKeyLongestFraction", 0.3).coerceIn(0.0, 1.0),
++                providerBudgetSec = root.optInt("providerBudgetSec", 150).coerceAtLeast(30),
++                unreliableMinSamples = root.optInt("unreliableMinSamples", 12).coerceAtLeast(4),
++                unreliableBadRatio = root.optDouble("unreliableBadRatio", 0.6).coerceIn(0.3, 1.0),
++                unreliableCooldownHours = root.optInt("unreliableCooldownHours", 72).coerceAtLeast(1),
+                 tkpMaxWorstScore = root.optInt("tkpMaxWorstScore", 2).coerceIn(1, 4),
+                 localTiuSubtopics = root.optJSONArray("localTiuSubtopics")?.let { a -> (0 until a.length()).map { a.getString(it) } }
+                     ?: LocalTiu.subtopics,
+diff --git a/app/src/main/java/id/cpnshots/app/data/LocalTiu.kt b/app/src/main/java/id/cpnshots/app/data/LocalTiu.kt
+index 7292846..49f59ba 100644
+--- a/app/src/main/java/id/cpnshots/app/data/LocalTiu.kt
++++ b/app/src/main/java/id/cpnshots/app/data/LocalTiu.kt
+@@ -27,6 +27,53 @@ object LocalTiu {
+ 
+     fun supports(subtopic: String) = subtopic in subtopics
+ 
++    /**
++     * Jenis soal (templat) dari teks soal + pembahasan; angka, simbol, dan nama diabaikan.
++     * Dipakai agar satu batch tidak mengulang jenis yang sama dan batch berikutnya memilih jenis yang belum dipakai.
++     */
++    fun templateOf(subtopic: String, text: String, explanation: String): String {
++        fun has(s: String, vararg k: String) = k.any { s.contains(it) }
++        val t = text
++        val id = when (subtopic) {
++            "Berhitung" -> when {
++                has(t, "% dari") -> "persen"; has(t, "pecahan") -> "pecahan"; has(t, "²") -> "kuadrat"; else -> "operasi-campuran"
++            }
++            "Deret Angka" -> when {
++                has(explanation, "Selisih tiap suku tetap") -> "aritmetika"
++                has(explanation, "dikali") && has(explanation, "Setiap suku") -> "geometri"
++                has(explanation, "bertambah") && has(explanation, "Selisih antarsuku") -> "selisih-bertingkat"
++                has(explanation, "dua pola") -> "selang-seling"
++                has(explanation, "Aturan: suku berikutnya") -> "rekurens"
++                has(explanation, "kuadrat") -> "kuadrat"
++                has(explanation, "jumlah dua suku") -> "fibonacci"
++                else -> "lain"
++            }
++            "Penalaran Induktif" -> when {
++                has(t, "pola huruf") -> if (has(explanation, "bertambah 1")) "huruf-menaik" else "huruf-berulang"
++                has(t, "f(1)") -> "fungsi-kuadrat"
++                else -> "dua-deret"
++            }
++            "Perbandingan Kuantitatif" -> when {
++                has(t, "% dari") -> "persen"; has(t, "x adalah bilangan bulat") -> if (has(t, "x >")) "simbol-pasti-besar" else if (has(t, "x ≥")) "simbol-tak-tentu" else "simbol-pasti-kecil"
++                else -> "pecahan"
++            }
++            "Soal Cerita" -> when {
++                has(t, "proyek perbaikan jalan") -> "pekerjaan"; has(t, "Berapa jam") -> "pertemuan-waktu"; has(t, "Berapa km") -> "pertemuan-jarak"
++                has(t, "dibagikan kepada dua orang") -> "perbandingan-uang"; has(t, "diskon") -> "untung-diskon"; has(t, "Rata-rata nilai") -> "rata-rata"; else -> "lain"
++            }
++            "Silogisme" -> "premis-" + t.lines().count { it.matches(Regex("\\d\\. .*")) }
++            "Analitis" -> if (has(t, "Siapa yang berada")) "siapa-di-posisi" else "posisi-orang"
++            "Figural Serial" -> when { has(t, "anak panah") -> "panah"; has(t, "deret bentuk") -> "siklus"; else -> "pertumbuhan" }
++            "Figural Analogi" -> when {
++                has(explanation, "diputar") -> "rotasi-panah"; has(explanation, "kosong") -> "isi-kosong"; has(explanation, "dikalikan") -> "kelipatan"
++                has(explanation, "dibalik") -> "urutan-balik"; has(explanation, "dipindah") -> "urutan-geser"; else -> "urutan-tukar"
++            }
++            "Figural Penalaran Matriks" -> if (has(t, "memuat ketiga bentuk")) "latin" else "jumlah-simbol"
++            else -> "lain"
++        }
++        return "$subtopic|$id"
++    }
++
+     fun generate(subtopic: String, rnd: Random): Draft? {
+         repeat(80) {
+             val d = try {
+diff --git a/app/src/main/java/id/cpnshots/app/data/ModelResolver.kt b/app/src/main/java/id/cpnshots/app/data/ModelResolver.kt
+index f6fcea8..6720ed2 100644
+--- a/app/src/main/java/id/cpnshots/app/data/ModelResolver.kt
++++ b/app/src/main/java/id/cpnshots/app/data/ModelResolver.kt
+@@ -40,12 +40,45 @@ class ModelResolver(
+     }
+ 
+     /** Model tidak ada / tidak boleh dipakai akun ini (404): blokir lama. */
+-    fun markGone(provider: AiProvider, model: String) {
++    fun markGone(provider: AiProvider, model: String, hours: Int = config.goneCooldownHours) {
+         val o = goneMap(provider)
+-        o.put(model, now() + config.goneCooldownHours * 3_600_000L)
++        o.put(model, now() + hours * 3_600_000L)
+         prefs.edit().putString("gone_${provider.id}", o.toString()).apply()
+     }
+ 
++    // ---------- Kecepatan & mutu (dipelajari dari pemakaian nyata, disimpan lintas sesi) ----------
++
++    /** Detik per soal (rata-rata bergerak) sebuah penyedia, atau null bila belum pernah diukur. */
++    fun speedOf(provider: AiProvider): Double? = prefs.getString("speed_${provider.id}", null)?.toDoubleOrNull()
++
++    fun recordSpeed(provider: AiProvider, secPerQuestion: Double) {
++        if (secPerQuestion.isNaN() || secPerQuestion <= 0.0) return
++        val old = speedOf(provider)
++        val v = if (old == null) secPerQuestion else 0.6 * old + 0.4 * secPerQuestion
++        prefs.edit().putString("speed_${provider.id}", v.toString()).apply()
++    }
++
++    /**
++     * Catat berapa soal layak ([good]) dan cacat ([bad]) dari sebuah model. Mengembalikan true bila model baru saja
++     * dinyatakan konsisten tidak andal dan diblokir [AppConfig.unreliableCooldownHours] jam.
++     */
++    fun recordQuality(provider: AiProvider, model: String, good: Int, bad: Int): Boolean {
++        if (good == 0 && bad == 0) return false
++        val all = try { JSONObject(prefs.getString("quality", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
++        val key = "${provider.id}|$model"
++        val old = all.optJSONArray(key)
++        val (g, b) = QualityTracker.update(old?.optInt(0) ?: 0, old?.optInt(1) ?: 0, good, bad)
++        val blocked = QualityTracker.unreliable(g, b, config.unreliableMinSamples, config.unreliableBadRatio)
++        if (blocked) {
++            all.remove(key)
++            markGone(provider, model, config.unreliableCooldownHours)
++        } else {
++            all.put(key, JSONArray().put(g).put(b))
++        }
++        prefs.edit().putString("quality", all.toString()).apply()
++        return blocked
++    }
++
+     /** Model sibuk / error sementara (503, kuota harian): lewati selama sesi ini. */
+     fun markBusy(provider: AiProvider, model: String) {
+         busyUntil["${provider.id}|$model"] = now() + config.busyCooldownMinutes * 60_000L
+diff --git a/app/src/main/java/id/cpnshots/app/data/ProviderScheduler.kt b/app/src/main/java/id/cpnshots/app/data/ProviderScheduler.kt
+new file mode 100644
+index 0000000..8ed88d1
+--- /dev/null
++++ b/app/src/main/java/id/cpnshots/app/data/ProviderScheduler.kt
+@@ -0,0 +1,27 @@
++package id.cpnshots.app.data
++
++/**
++ * Pembagian potongan soal antarpenyedia berdasarkan KECEPATAN yang teramati (murni Kotlin).
++ * Penyedia cepat mendapat porsi lebih besar; yang lambat tidak lagi menahan hasil akhir. Bobot = paralel / detik-per-soal.
++ */
++object ProviderScheduler {
++    private const val MAX_SLOTS = 4
++
++    /**
++     * Urutan penyedia untuk satu potongan: pertama = penyedia yang dipilih menurut bobot dan [rotation],
++     * sisanya urut dari yang tercepat (cadangan bila gagal). [speed] = detik per soal, null = belum diketahui.
++     */
++    fun <T> order(items: List<T>, rotation: Int, speed: (T) -> Double?, parallel: (T) -> Int): List<T> {
++        if (items.size <= 1) return items
++        val known = items.mapNotNull { speed(it)?.takeIf { s -> s > 0 } }.sorted()
++        val fallback = if (known.isEmpty()) 1.0 else known[known.size / 2]
++        val weight = items.map { parallel(it).coerceAtLeast(1).toDouble() / (speed(it)?.takeIf { s -> s > 0 } ?: fallback) }
++        val minW = weight.min()
++        val slots = weight.map { Math.round(it / minW).toInt().coerceIn(1, MAX_SLOTS) }
++        val flat = ArrayList<Int>()
++        for (r in 0 until MAX_SLOTS) for (i in items.indices) if (r < slots[i]) flat.add(i)
++        val start = flat[Math.floorMod(rotation, flat.size)]
++        val rest = items.indices.filter { it != start }.sortedByDescending { weight[it] }
++        return listOf(items[start]) + rest.map { items[it] }
++    }
++}
+diff --git a/app/src/main/java/id/cpnshots/app/data/QualityTracker.kt b/app/src/main/java/id/cpnshots/app/data/QualityTracker.kt
+new file mode 100644
+index 0000000..f7b1c2a
+--- /dev/null
++++ b/app/src/main/java/id/cpnshots/app/data/QualityTracker.kt
+@@ -0,0 +1,19 @@
++package id.cpnshots.app.data
++
++/**
++ * Pelacak mutu model (murni Kotlin): berapa soal yang layak vs yang cacat dari tiap model, lintas potongan dan sesi.
++ * Model yang KONSISTEN menghasilkan soal tidak sesuai diabaikan. Hitungan meluruh agar model yang membaik bisa pulih.
++ */
++object QualityTracker {
++    private const val DECAY_ABOVE = 60
++
++    fun update(good0: Int, bad0: Int, good: Int, bad: Int): Pair<Int, Int> {
++        var g = good0 + good
++        var b = bad0 + bad
++        if (g + b > DECAY_ABOVE) { g = (g + 1) / 2; b = (b + 1) / 2 }
++        return g to b
++    }
++
++    fun unreliable(good: Int, bad: Int, minSamples: Int, badRatio: Double): Boolean =
++        good + bad >= minSamples && bad.toDouble() / (good + bad) >= badRatio
++}
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt b/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
+index ba0439d..528578b 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
+@@ -13,6 +13,7 @@ object QuestionChecks {
+         "(?i)\\b(terdekat|paling mendekati|mendekati opsi|seharusnya|jawaban yang benar adalah|" +
+             "tidak ada opsi|tidak tersedia|koreksi|ralat|sebenarnya)\\b"
+     )
++    private val genericExplanation = Regex("(?i)(jawaban|opsi)( yang)?( paling)?( benar| tepat)?( adalah)?( jawaban| opsi)? ?\\(?[A-E]\\)?\\.?")
+     private val numberToken = Regex("\\d+(?:[.,]\\d+)*")
+     private val stop = setOf(
+         "yang", "dengan", "untuk", "dalam", "adalah", "dari", "pada", "atau", "serta", "agar", "bukan", "sebuah",
+@@ -54,6 +55,7 @@ object QuestionChecks {
+         corruption(q)?.let { return "teks rusak: $it" }
+         if (q.text.trim().length < 35) return "soal terlalu pendek (kemungkinan kata pengganti)"
+         if (q.explanation.trim().length < 20) return "pembahasan terlalu pendek"
++        if (genericExplanation.matches(q.explanation.trim())) return "tanpa pembahasan (hanya penunjuk opsi)"
+         val opts = q.options.map { it.text.trim().lowercase() }
+         if (opts.any { it.isEmpty() } || opts.toSet().size < opts.size) return "opsi kosong atau kembar"
+ 
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+index 6fae7f0..eb1de98 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+@@ -156,16 +156,36 @@ class QuestionGenerator(
+             val tiu = collected.getValue(QuestionCategory.TIU)
+             val rnd = Random(System.nanoTime())
+             var made = 0
++            // Jenis soal (templat) yang sudah dipakai: batch sebelumnya dan batch ini. Dipilih yang paling jarang dipakai.
++            val prevTpl = previousQuestions.filter { it.category == QuestionCategory.TIU }
++                .map { LocalTiu.templateOf(it.subtopic, it.text, it.explanation) }.toSet()
++            val nowCount = HashMap<String, Int>()
++            tiu.forEach { nowCount.merge(LocalTiu.templateOf(it.subtopic, it.text, it.explanation), 1, Int::plus) }
+             for ((name, target) in targets.getValue(QuestionCategory.TIU)) {
+                 if (name !in localSubs) continue
+                 var have = haveOf(QuestionCategory.TIU, name)
+-                var attempts = 0
+-                while (have < target && attempts < target * 40) {
+-                    attempts++
+-                    val d = LocalTiu.generate(name, rnd) ?: break
+-                    val q = LocalTiu.toQuestion(d, rnd)
+-                    if (!seenExact.add(exactFp(q.text))) continue
+-                    tiu.add(q); have++; made++
++                while (have < target) {
++                    var best: LocalTiu.Draft? = null
++                    var bestPen = Int.MAX_VALUE
++                    var bestEx = ""
++                    var bestTpl = ""
++                    var got = 0
++                    var guard = 0
++                    while (got < 24 && guard < 144) {
++                        guard++
++                        val d = LocalTiu.generate(name, rnd) ?: break
++                        val ex = exactFp(d.text)
++                        if (ex in seenExact) continue
++                        got++
++                        val tpl = LocalTiu.templateOf(name, d.text, d.explanation)
++                        // jenis kembar dalam satu batch paling dihindari, lalu jenis yang dipakai batch sebelumnya
++                        val pen = 4 * (nowCount[tpl] ?: 0) + (if (tpl in prevTpl) 1 else 0)
++                        if (pen < bestPen) { best = d; bestPen = pen; bestEx = ex; bestTpl = tpl }
++                    }
++                    val d = best ?: break
++                    seenExact.add(bestEx)
++                    nowCount.merge(bestTpl, 1, Int::plus)
++                    tiu.add(LocalTiu.toQuestion(d, rnd)); have++; made++
+                 }
+             }
+             if (made > 0) {
+@@ -196,16 +216,21 @@ class QuestionGenerator(
+             // Urutan penyedia untuk potongan ini: mulai dari giliran [rotation], lalu sisanya sebagai cadangan.
+             val snapshot = alive.toList()
+             if (snapshot.isEmpty()) return
+-            val start = Math.floorMod(rotation, snapshot.size)
+-            val order = snapshot.indices.map { snapshot[(start + it) % snapshot.size] }
++            val order = ProviderScheduler.order(
++                snapshot, rotation,
++                speed = { resolver.speedOf(it.provider) },
++                parallel = { config.providers[it.provider.id]?.parallel ?: 2 }
++            )
+ 
+             for (pk in order) {
+                 currentCoroutineContext().ensureActive()
+                 if (pk !in alive) continue
+                 val pName = pk.provider.shortName
+ 
++                var startedNs = 0L
+                 val result = try {
+                     semaphores.getValue(pk.provider).withPermit {
++                        startedNs = System.nanoTime()
+                         client.generate(
+                             provider = pk.provider,
+                             apiKey = pk.apiKey,
+@@ -217,10 +242,17 @@ class QuestionGenerator(
+                                 currentProvider = pName
+                                 report("${cat.code}: $pName memakai $m")
+                             },
++                            patient = alive.size <= 1,
++                            budgetSec = if (alive.size > 1) config.providerBudgetSec else 0,
+                             onStatus = { msg -> report("${cat.code}: $msg") }
+                         )
+                     }
+                 } catch (e: AiException) {
++                    // penyedia yang lama lalu gagal juga dicatat sebagai lambat (agar kebagian lebih sedikit potongan)
++                    if (startedNs != 0L) {
++                        val sec = (System.nanoTime() - startedNs) / 1e9
++                        if (sec >= 10.0) resolver.recordSpeed(pk.provider, sec / n)
++                    }
+                     lastError = e
+                     if (e.fatal) {
+                         if (alive.size <= 1) throw e
+@@ -234,10 +266,20 @@ class QuestionGenerator(
+                 }
+                 currentModel = result.model
+                 currentProvider = pName
++                resolver.recordSpeed(pk.provider, (System.nanoTime() - startedNs) / 1e9 / n)
+ 
+-                val parsed = QuestionParser.parse(result.text, cat)
++                val parsedAll = QuestionParser.parse(result.text, cat)
++                val parsed = parsedAll
+                     .filter { seen.add(fingerprint(it.text)) }
+                     .take(n)
++                // Mutu model: keluaran yang tidak terbaca sama sekali dihitung cacat seluruhnya.
++                var qGood = 0
++                var qBad = 0
++                if (parsedAll.isEmpty()) {
++                    if (resolver.recordQuality(pk.provider, result.model, 0, n)) {
++                        report("${cat.code}: ${result.model} diabaikan (konsisten tidak menghasilkan soal yang sesuai)")
++                    }
++                }
+ 
+                 // Kuota submateri dipaksa di sini: nama disamakan dengan kisi-kisi, kelebihan dibuang.
+                 // Model yang keluarannya rusak (aksara asing, bahasa campur) dikeluarkan dari rotasi (blokir 24 jam).
+@@ -258,6 +300,7 @@ class QuestionGenerator(
+ 
+                 // Pemeriksa otomatis: soal yang jelas cacat (kata pengganti, pembahasan mengaku salah, angka kunci hilang).
+                 val checked = fresh.filter { QuestionChecks.problem(it) == null }
++                qBad += fresh.size - checked.size
+                 if (checked.size < fresh.size) {
+                     droppedTotal += fresh.size - checked.size
+                     report("${cat.code}: ${fresh.size - checked.size} soal dibuang (cacat terdeteksi pemeriksa otomatis)")
+@@ -297,6 +340,9 @@ class QuestionGenerator(
+                 }
+ 
+                 if (fresh.isEmpty()) {
++                    if (qBad > 0 && resolver.recordQuality(pk.provider, result.model, 0, qBad)) {
++                        report("${cat.code}: ${result.model} diabaikan (konsisten menghasilkan soal tidak sesuai)")
++                    }
+                     if (parsed.isNotEmpty()) return // soal ada tetapi semuanya disaring; putaran berikut membuat ulang
+                     lastError = AiException("$pName mengembalikan soal ${cat.code} yang tidak valid.")
+                     continue // coba penyedia berikutnya
+@@ -322,6 +368,7 @@ class QuestionGenerator(
+                         onStatus = { msg -> report("${cat.code}: $msg") }
+                     )
+                     accepted = v.kept
++                    qBad += v.dropped
+                     if (cat != QuestionCategory.TIU) {
+                         // soal berkunci-terpanjang yang gugur verifikasi melepas jatahnya
+                         val gone = fresh.filter { it !in v.kept }
+@@ -339,6 +386,10 @@ class QuestionGenerator(
+                     }
+                     if (accepted.isEmpty()) return
+                 }
++                qGood = accepted.size
++                if (resolver.recordQuality(pk.provider, result.model, qGood, qBad)) {
++                    report("${cat.code}: ${result.model} diabaikan (konsisten menghasilkan soal tidak sesuai)")
++                }
+                 list.addAll(accepted)
+                 releaseOnce()
+                 saveMutex.withLock {
+@@ -390,12 +441,17 @@ class QuestionGenerator(
+         }
+ 
+         val localCount = questions.count { it.source == LocalTiu.SOURCE }
++        // Dari sumber tiap soal (bukan hanya sesi terakhir): benar juga setelah pause lalu lanjut.
++        val aiSources = questions.map { it.source }.filter { it.isNotBlank() && it != LocalTiu.SOURCE }
++            .groupingBy { it }.eachCount()
++        val aiProviders = aiSources.keys.map { it.substringBefore(" • ") }.distinct()
+         val creator = when {
++            aiSources.isNotEmpty() -> aiSources.entries.joinToString(" + ") { "${it.key} (${it.value})" }
+             used.isNotEmpty() -> used.entries.joinToString(" + ") { "${it.key} • ${it.value}" }
+             localCount > 0 -> LocalTiu.SOURCE
+             else -> providers.joinToString(" + ") { it.provider.displayName }
+         }
+-        val rotateNote = if (used.size > 1) " • rotasi ${used.size} penyedia" else ""
++        val rotateNote = if (aiProviders.size > 1) " • rotasi ${aiProviders.size} penyedia" else ""
+         val verifyNote = when {
+             verifiedTotal > 0 -> " • $verifiedTotal soal terverifikasi silang" +
+                 (if (unverifiedTotal > 0) ", $unverifiedTotal belum terverifikasi" else "")
+@@ -449,7 +505,7 @@ class QuestionGenerator(
+         sb.append("Balas JSON ringkas saja (tanpa markdown). URUTAN KUNCI WAJIB: o, w, ")
+         sb.append(if (tkp) "k" else "a").append(", e.\n")
+         sb.append("{\"q\":[{\"s\":\"submateri\",\"t\":\"soal\",\"o\":[\"opsi\",\"opsi\",\"opsi\",\"opsi\",\"opsi\"],")
+-        sb.append("\"w\":\"penalaran/hitungan singkat maks 2 kalimat\",")
++        sb.append(if (cat == QuestionCategory.TIU) "\"w\":\"penalaran/hitungan singkat maks 2 kalimat\"," else "\"w\":\"alasan singkat maks 1 kalimat\",")
+         sb.append(keyField)
+         sb.append(",\"e\":\"pembahasan maks 2 kalimat\"}]}\n")
+         if (tkp) {

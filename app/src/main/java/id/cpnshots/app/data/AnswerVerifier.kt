@@ -58,6 +58,8 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
                         prompt = prompt,
                         maxTokens = questions.size * config.verifyTokensPerQuestion + 200,
                         excludeModel = if (c.provider == generatorProvider) generatorModel else null,
+                        patient = candidates.size <= 1,
+                        budgetSec = if (candidates.size > 1) config.providerBudgetSec else 0,
                         onStatus = onStatus
                     )
                 }
@@ -105,6 +107,10 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
                 kept.add(q); unverified++
                 return@forEachIndexed
             }
+            if (readIndex(o, "g") == 1) { // bahasa rusak / kata tidak ada menurut verifikator
+                dropped++
+                return@forEachIndexed
+            }
             if (shown !in 0..4) { // -1 = penjawab menilai soal ambigu / tidak ada jawaban pasti
                 dropped++
                 return@forEachIndexed
@@ -143,12 +149,14 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
             sb.append("Untuk setiap soal TKP (karakteristik pribadi ASN), pilih opsi PALING IDEAL menurut nilai ASN BerAKHLAK ")
             sb.append("(melayani, profesional, berintegritas, solutif, sesuai aturan). ")
             sb.append("Tulis analisis singkat di \"w\" (maks 2 kalimat), LALU isi \"b\" = indeks opsi terbaik dan \"x\" = indeks opsi PALING BURUK (A=0 ... E=4).\n")
-            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"b\":0,\"x\":3}]}\n")
+            sb.append("Tambahkan \"g\" = 1 bila soal/opsi memuat kata yang tidak ada, teks rusak, atau kalimat yang tidak wajar berbahasa Indonesia; selain itu 0.\n")
+            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"b\":0,\"x\":3,\"g\":0}]}\n")
         } else {
             sb.append("Jawab setiap soal pilihan ganda berikut dengan sangat teliti. ")
             sb.append("Untuk tiap soal tulis penalaran/hitungan singkat di \"w\" (maks 2 kalimat), LALU isi \"a\" = indeks opsi yang benar (A=0 ... E=4). ")
             sb.append("Jika tidak ada opsi yang benar atau lebih dari satu opsi benar, isi \"a\" = -1.\n")
-            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"a\":0}]}\n")
+            sb.append("Tambahkan \"g\" = 1 bila soal/opsi memuat kata yang tidak ada, teks rusak, atau kalimat yang tidak wajar berbahasa Indonesia; selain itu 0.\n")
+            sb.append("Balas JSON: {\"j\":[{\"n\":1,\"w\":\"...\",\"a\":0,\"g\":0}]}\n")
         }
         questions.forEachIndexed { i, q ->
             sb.append("\n${i + 1}) ").append(q.text.replace('\n', ' ')).append('\n')

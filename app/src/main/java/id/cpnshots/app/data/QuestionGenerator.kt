@@ -156,16 +156,36 @@ class QuestionGenerator(
             val tiu = collected.getValue(QuestionCategory.TIU)
             val rnd = Random(System.nanoTime())
             var made = 0
+            // Jenis soal (templat) yang sudah dipakai: batch sebelumnya dan batch ini. Dipilih yang paling jarang dipakai.
+            val prevTpl = previousQuestions.filter { it.category == QuestionCategory.TIU }
+                .map { LocalTiu.templateOf(it.subtopic, it.text, it.explanation) }.toSet()
+            val nowCount = HashMap<String, Int>()
+            tiu.forEach { nowCount.merge(LocalTiu.templateOf(it.subtopic, it.text, it.explanation), 1, Int::plus) }
             for ((name, target) in targets.getValue(QuestionCategory.TIU)) {
                 if (name !in localSubs) continue
                 var have = haveOf(QuestionCategory.TIU, name)
-                var attempts = 0
-                while (have < target && attempts < target * 40) {
-                    attempts++
-                    val d = LocalTiu.generate(name, rnd) ?: break
-                    val q = LocalTiu.toQuestion(d, rnd)
-                    if (!seenExact.add(exactFp(q.text))) continue
-                    tiu.add(q); have++; made++
+                while (have < target) {
+                    var best: LocalTiu.Draft? = null
+                    var bestPen = Int.MAX_VALUE
+                    var bestEx = ""
+                    var bestTpl = ""
+                    var got = 0
+                    var guard = 0
+                    while (got < 24 && guard < 144) {
+                        guard++
+                        val d = LocalTiu.generate(name, rnd) ?: break
+                        val ex = exactFp(d.text)
+                        if (ex in seenExact) continue
+                        got++
+                        val tpl = LocalTiu.templateOf(name, d.text, d.explanation)
+                        // jenis kembar dalam satu batch paling dihindari, lalu jenis yang dipakai batch sebelumnya
+                        val pen = 4 * (nowCount[tpl] ?: 0) + (if (tpl in prevTpl) 1 else 0)
+                        if (pen < bestPen) { best = d; bestPen = pen; bestEx = ex; bestTpl = tpl }
+                    }
+                    val d = best ?: break
+                    seenExact.add(bestEx)
+                    nowCount.merge(bestTpl, 1, Int::plus)
+                    tiu.add(LocalTiu.toQuestion(d, rnd)); have++; made++
                 }
             }
             if (made > 0) {
@@ -196,16 +216,21 @@ class QuestionGenerator(
             // Urutan penyedia untuk potongan ini: mulai dari giliran [rotation], lalu sisanya sebagai cadangan.
             val snapshot = alive.toList()
             if (snapshot.isEmpty()) return
-            val start = Math.floorMod(rotation, snapshot.size)
-            val order = snapshot.indices.map { snapshot[(start + it) % snapshot.size] }
+            val order = ProviderScheduler.order(
+                snapshot, rotation,
+                speed = { resolver.speedOf(it.provider) },
+                parallel = { config.providers[it.provider.id]?.parallel ?: 2 }
+            )
 
             for (pk in order) {
                 currentCoroutineContext().ensureActive()
                 if (pk !in alive) continue
                 val pName = pk.provider.shortName
 
+                var startedNs = 0L
                 val result = try {
                     semaphores.getValue(pk.provider).withPermit {
+                        startedNs = System.nanoTime()
                         client.generate(
                             provider = pk.provider,
                             apiKey = pk.apiKey,
@@ -217,10 +242,17 @@ class QuestionGenerator(
                                 currentProvider = pName
                                 report("${cat.code}: $pName memakai $m")
                             },
+                            patient = alive.size <= 1,
+                            budgetSec = if (alive.size > 1) config.providerBudgetSec else 0,
                             onStatus = { msg -> report("${cat.code}: $msg") }
                         )
                     }
                 } catch (e: AiException) {
+                    // penyedia yang lama lalu gagal juga dicatat sebagai lambat (agar kebagian lebih sedikit potongan)
+                    if (startedNs != 0L) {
+                        val sec = (System.nanoTime() - startedNs) / 1e9
+                        if (sec >= 10.0) resolver.recordSpeed(pk.provider, sec / n)
+                    }
                     lastError = e
                     if (e.fatal) {
                         if (alive.size <= 1) throw e
@@ -234,10 +266,20 @@ class QuestionGenerator(
                 }
                 currentModel = result.model
                 currentProvider = pName
+                resolver.recordSpeed(pk.provider, (System.nanoTime() - startedNs) / 1e9 / n)
 
-                val parsed = QuestionParser.parse(result.text, cat)
+                val parsedAll = QuestionParser.parse(result.text, cat)
+                val parsed = parsedAll
                     .filter { seen.add(fingerprint(it.text)) }
                     .take(n)
+                // Mutu model: keluaran yang tidak terbaca sama sekali dihitung cacat seluruhnya.
+                var qGood = 0
+                var qBad = 0
+                if (parsedAll.isEmpty()) {
+                    if (resolver.recordQuality(pk.provider, result.model, 0, n)) {
+                        report("${cat.code}: ${result.model} diabaikan (konsisten tidak menghasilkan soal yang sesuai)")
+                    }
+                }
 
                 // Kuota submateri dipaksa di sini: nama disamakan dengan kisi-kisi, kelebihan dibuang.
                 // Model yang keluarannya rusak (aksara asing, bahasa campur) dikeluarkan dari rotasi (blokir 24 jam).
@@ -258,6 +300,7 @@ class QuestionGenerator(
 
                 // Pemeriksa otomatis: soal yang jelas cacat (kata pengganti, pembahasan mengaku salah, angka kunci hilang).
                 val checked = fresh.filter { QuestionChecks.problem(it) == null }
+                qBad += fresh.size - checked.size
                 if (checked.size < fresh.size) {
                     droppedTotal += fresh.size - checked.size
                     report("${cat.code}: ${fresh.size - checked.size} soal dibuang (cacat terdeteksi pemeriksa otomatis)")
@@ -297,6 +340,9 @@ class QuestionGenerator(
                 }
 
                 if (fresh.isEmpty()) {
+                    if (qBad > 0 && resolver.recordQuality(pk.provider, result.model, 0, qBad)) {
+                        report("${cat.code}: ${result.model} diabaikan (konsisten menghasilkan soal tidak sesuai)")
+                    }
                     if (parsed.isNotEmpty()) return // soal ada tetapi semuanya disaring; putaran berikut membuat ulang
                     lastError = AiException("$pName mengembalikan soal ${cat.code} yang tidak valid.")
                     continue // coba penyedia berikutnya
@@ -322,6 +368,7 @@ class QuestionGenerator(
                         onStatus = { msg -> report("${cat.code}: $msg") }
                     )
                     accepted = v.kept
+                    qBad += v.dropped
                     if (cat != QuestionCategory.TIU) {
                         // soal berkunci-terpanjang yang gugur verifikasi melepas jatahnya
                         val gone = fresh.filter { it !in v.kept }
@@ -338,6 +385,10 @@ class QuestionGenerator(
                         report("${cat.code}: ${v.dropped} soal dibuang (kunci tidak cocok/ambigu), akan dibuat ulang")
                     }
                     if (accepted.isEmpty()) return
+                }
+                qGood = accepted.size
+                if (resolver.recordQuality(pk.provider, result.model, qGood, qBad)) {
+                    report("${cat.code}: ${result.model} diabaikan (konsisten menghasilkan soal tidak sesuai)")
                 }
                 list.addAll(accepted)
                 releaseOnce()
@@ -390,12 +441,17 @@ class QuestionGenerator(
         }
 
         val localCount = questions.count { it.source == LocalTiu.SOURCE }
+        // Dari sumber tiap soal (bukan hanya sesi terakhir): benar juga setelah pause lalu lanjut.
+        val aiSources = questions.map { it.source }.filter { it.isNotBlank() && it != LocalTiu.SOURCE }
+            .groupingBy { it }.eachCount()
+        val aiProviders = aiSources.keys.map { it.substringBefore(" • ") }.distinct()
         val creator = when {
+            aiSources.isNotEmpty() -> aiSources.entries.joinToString(" + ") { "${it.key} (${it.value})" }
             used.isNotEmpty() -> used.entries.joinToString(" + ") { "${it.key} • ${it.value}" }
             localCount > 0 -> LocalTiu.SOURCE
             else -> providers.joinToString(" + ") { it.provider.displayName }
         }
-        val rotateNote = if (used.size > 1) " • rotasi ${used.size} penyedia" else ""
+        val rotateNote = if (aiProviders.size > 1) " • rotasi ${aiProviders.size} penyedia" else ""
         val verifyNote = when {
             verifiedTotal > 0 -> " • $verifiedTotal soal terverifikasi silang" +
                 (if (unverifiedTotal > 0) ", $unverifiedTotal belum terverifikasi" else "")
@@ -449,7 +505,7 @@ class QuestionGenerator(
         sb.append("Balas JSON ringkas saja (tanpa markdown). URUTAN KUNCI WAJIB: o, w, ")
         sb.append(if (tkp) "k" else "a").append(", e.\n")
         sb.append("{\"q\":[{\"s\":\"submateri\",\"t\":\"soal\",\"o\":[\"opsi\",\"opsi\",\"opsi\",\"opsi\",\"opsi\"],")
-        sb.append("\"w\":\"penalaran/hitungan singkat maks 2 kalimat\",")
+        sb.append(if (cat == QuestionCategory.TIU) "\"w\":\"penalaran/hitungan singkat maks 2 kalimat\"," else "\"w\":\"alasan singkat maks 1 kalimat\",")
         sb.append(keyField)
         sb.append(",\"e\":\"pembahasan maks 2 kalimat\"}]}\n")
         if (tkp) {

@@ -13,6 +13,7 @@ object QuestionChecks {
         "(?i)\\b(terdekat|paling mendekati|mendekati opsi|seharusnya|jawaban yang benar adalah|" +
             "tidak ada opsi|tidak tersedia|koreksi|ralat|sebenarnya)\\b"
     )
+    private val genericExplanation = Regex("(?i)(jawaban|opsi)( yang)?( paling)?( benar| tepat)?( adalah)?( jawaban| opsi)? ?\\(?[A-E]\\)?\\.?")
     private val numberToken = Regex("\\d+(?:[.,]\\d+)*")
     private val stop = setOf(
         "yang", "dengan", "untuk", "dalam", "adalah", "dari", "pada", "atau", "serta", "agar", "bukan", "sebuah",
@@ -54,6 +55,7 @@ object QuestionChecks {
         corruption(q)?.let { return "teks rusak: $it" }
         if (q.text.trim().length < 35) return "soal terlalu pendek (kemungkinan kata pengganti)"
         if (q.explanation.trim().length < 20) return "pembahasan terlalu pendek"
+        if (genericExplanation.matches(q.explanation.trim())) return "tanpa pembahasan (hanya penunjuk opsi)"
         val opts = q.options.map { it.text.trim().lowercase() }
         if (opts.any { it.isEmpty() } || opts.toSet().size < opts.size) return "opsi kosong atau kembar"
 

@@ -27,6 +27,53 @@ object LocalTiu {
 
     fun supports(subtopic: String) = subtopic in subtopics
 
+    /**
+     * Jenis soal (templat) dari teks soal + pembahasan; angka, simbol, dan nama diabaikan.
+     * Dipakai agar satu batch tidak mengulang jenis yang sama dan batch berikutnya memilih jenis yang belum dipakai.
+     */
+    fun templateOf(subtopic: String, text: String, explanation: String): String {
+        fun has(s: String, vararg k: String) = k.any { s.contains(it) }
+        val t = text
+        val id = when (subtopic) {
+            "Berhitung" -> when {
+                has(t, "% dari") -> "persen"; has(t, "pecahan") -> "pecahan"; has(t, "²") -> "kuadrat"; else -> "operasi-campuran"
+            }
+            "Deret Angka" -> when {
+                has(explanation, "Selisih tiap suku tetap") -> "aritmetika"
+                has(explanation, "dikali") && has(explanation, "Setiap suku") -> "geometri"
+                has(explanation, "bertambah") && has(explanation, "Selisih antarsuku") -> "selisih-bertingkat"
+                has(explanation, "dua pola") -> "selang-seling"
+                has(explanation, "Aturan: suku berikutnya") -> "rekurens"
+                has(explanation, "kuadrat") -> "kuadrat"
+                has(explanation, "jumlah dua suku") -> "fibonacci"
+                else -> "lain"
+            }
+            "Penalaran Induktif" -> when {
+                has(t, "pola huruf") -> if (has(explanation, "bertambah 1")) "huruf-menaik" else "huruf-berulang"
+                has(t, "f(1)") -> "fungsi-kuadrat"
+                else -> "dua-deret"
+            }
+            "Perbandingan Kuantitatif" -> when {
+                has(t, "% dari") -> "persen"; has(t, "x adalah bilangan bulat") -> if (has(t, "x >")) "simbol-pasti-besar" else if (has(t, "x ≥")) "simbol-tak-tentu" else "simbol-pasti-kecil"
+                else -> "pecahan"
+            }
+            "Soal Cerita" -> when {
+                has(t, "proyek perbaikan jalan") -> "pekerjaan"; has(t, "Berapa jam") -> "pertemuan-waktu"; has(t, "Berapa km") -> "pertemuan-jarak"
+                has(t, "dibagikan kepada dua orang") -> "perbandingan-uang"; has(t, "diskon") -> "untung-diskon"; has(t, "Rata-rata nilai") -> "rata-rata"; else -> "lain"
+            }
+            "Silogisme" -> "premis-" + t.lines().count { it.matches(Regex("\\d\\. .*")) }
+            "Analitis" -> if (has(t, "Siapa yang berada")) "siapa-di-posisi" else "posisi-orang"
+            "Figural Serial" -> when { has(t, "anak panah") -> "panah"; has(t, "deret bentuk") -> "siklus"; else -> "pertumbuhan" }
+            "Figural Analogi" -> when {
+                has(explanation, "diputar") -> "rotasi-panah"; has(explanation, "kosong") -> "isi-kosong"; has(explanation, "dikalikan") -> "kelipatan"
+                has(explanation, "dibalik") -> "urutan-balik"; has(explanation, "dipindah") -> "urutan-geser"; else -> "urutan-tukar"
+            }
+            "Figural Penalaran Matriks" -> if (has(t, "memuat ketiga bentuk")) "latin" else "jumlah-simbol"
+            else -> "lain"
+        }
+        return "$subtopic|$id"
+    }
+
     fun generate(subtopic: String, rnd: Random): Draft? {
         repeat(80) {
             val d = try {

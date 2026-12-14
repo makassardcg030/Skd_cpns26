@@ -40,10 +40,43 @@ class ModelResolver(
     }
 
     /** Model tidak ada / tidak boleh dipakai akun ini (404): blokir lama. */
-    fun markGone(provider: AiProvider, model: String) {
+    fun markGone(provider: AiProvider, model: String, hours: Int = config.goneCooldownHours) {
         val o = goneMap(provider)
-        o.put(model, now() + config.goneCooldownHours * 3_600_000L)
+        o.put(model, now() + hours * 3_600_000L)
         prefs.edit().putString("gone_${provider.id}", o.toString()).apply()
+    }
+
+    // ---------- Kecepatan & mutu (dipelajari dari pemakaian nyata, disimpan lintas sesi) ----------
+
+    /** Detik per soal (rata-rata bergerak) sebuah penyedia, atau null bila belum pernah diukur. */
+    fun speedOf(provider: AiProvider): Double? = prefs.getString("speed_${provider.id}", null)?.toDoubleOrNull()
+
+    fun recordSpeed(provider: AiProvider, secPerQuestion: Double) {
+        if (secPerQuestion.isNaN() || secPerQuestion <= 0.0) return
+        val old = speedOf(provider)
+        val v = if (old == null) secPerQuestion else 0.6 * old + 0.4 * secPerQuestion
+        prefs.edit().putString("speed_${provider.id}", v.toString()).apply()
+    }
+
+    /**
+     * Catat berapa soal layak ([good]) dan cacat ([bad]) dari sebuah model. Mengembalikan true bila model baru saja
+     * dinyatakan konsisten tidak andal dan diblokir [AppConfig.unreliableCooldownHours] jam.
+     */
+    fun recordQuality(provider: AiProvider, model: String, good: Int, bad: Int): Boolean {
+        if (good == 0 && bad == 0) return false
+        val all = try { JSONObject(prefs.getString("quality", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        val key = "${provider.id}|$model"
+        val old = all.optJSONArray(key)
+        val (g, b) = QualityTracker.update(old?.optInt(0) ?: 0, old?.optInt(1) ?: 0, good, bad)
+        val blocked = QualityTracker.unreliable(g, b, config.unreliableMinSamples, config.unreliableBadRatio)
+        if (blocked) {
+            all.remove(key)
+            markGone(provider, model, config.unreliableCooldownHours)
+        } else {
+            all.put(key, JSONArray().put(g).put(b))
+        }
+        prefs.edit().putString("quality", all.toString()).apply()
+        return blocked
     }
 
     /** Model sibuk / error sementara (503, kuota harian): lewati selama sesi ini. */

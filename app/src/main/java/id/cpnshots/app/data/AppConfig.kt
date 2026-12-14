@@ -47,6 +47,12 @@ data class AppConfig(
     val maxKeyLengthRatio: Double,
     /** Batas porsi soal (per kategori AI) yang kuncinya satu-satunya opsi terpanjang; 0 = nonaktif. */
     val maxKeyLongestFraction: Double,
+    /** Batas waktu total satu penyedia untuk satu panggilan (semua percobaan model) bila ada penyedia lain sebagai cadangan. */
+    val providerBudgetSec: Int,
+    /** Model dianggap tidak andal bila minimal sekian soal terhitung dan sekian persen cacat; lalu diabaikan. */
+    val unreliableMinSamples: Int,
+    val unreliableBadRatio: Double,
+    val unreliableCooldownHours: Int,
     /** Verifikasi TKP: opsi TERBURUK menurut penjawab harus berskor <= ini (menangkap gradasi skor yang aneh). */
     val tkpMaxWorstScore: Int,
     /** Submateri TIU yang dibuat oleh KODE (kunci pasti benar), bukan AI. Kosongkan untuk memakai AI. */
@@ -112,6 +118,10 @@ data class AppConfig(
                 referenceBudgetChars = root.optInt("referenceBudgetChars", 1800).coerceIn(300, 6000),
                 maxKeyLengthRatio = root.optDouble("maxKeyLengthRatio", 1.5).coerceIn(0.0, 5.0),
                 maxKeyLongestFraction = root.optDouble("maxKeyLongestFraction", 0.3).coerceIn(0.0, 1.0),
+                providerBudgetSec = root.optInt("providerBudgetSec", 150).coerceAtLeast(30),
+                unreliableMinSamples = root.optInt("unreliableMinSamples", 12).coerceAtLeast(4),
+                unreliableBadRatio = root.optDouble("unreliableBadRatio", 0.6).coerceIn(0.3, 1.0),
+                unreliableCooldownHours = root.optInt("unreliableCooldownHours", 72).coerceAtLeast(1),
                 tkpMaxWorstScore = root.optInt("tkpMaxWorstScore", 2).coerceIn(1, 4),
                 localTiuSubtopics = root.optJSONArray("localTiuSubtopics")?.let { a -> (0 until a.length()).map { a.getString(it) } }
                     ?: LocalTiu.subtopics,

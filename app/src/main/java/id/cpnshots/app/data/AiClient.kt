@@ -56,6 +56,13 @@ class AiClient(
         maxTokens: Int,
         excludeModel: String? = null,
         onModel: (String) -> Unit = {},
+        /**
+         * false = ada penyedia lain sebagai cadangan: jangan menunggu lama saat kena batas laju / server sibuk,
+         * tandai model sibuk dan segera menyerah supaya penyedia lain mengambil alih.
+         */
+        patient: Boolean = true,
+        /** > 0 = batas waktu total (detik) untuk semua percobaan model pada penyedia ini. */
+        budgetSec: Int = 0,
         onStatus: (String) -> Unit
     ): AiResult {
         val key = apiKey.trim()
@@ -66,8 +73,11 @@ class AiClient(
         var sawBusy = false
         var sawQuota = false
         var sawGone = false
+        val startedNs = System.nanoTime()
+        fun overBudget() = budgetSec > 0 && (System.nanoTime() - startedNs) / 1_000_000_000L >= budgetSec
 
         for (round in 0 until 2) {
+            if (overBudget()) { sawBusy = true; break }
             val all = resolver.candidates(provider, key, forceRefresh = round > 0)
             // Untuk verifikasi: utamakan model BERBEDA dari pembuat soal (lebih independen).
             val candidates = if (excludeModel != null) {
@@ -81,9 +91,10 @@ class AiClient(
             }
             for (model in candidates) {
                 currentCoroutineContext().ensureActive()
+                if (overBudget()) { sawBusy = true; break }
                 onModel(model)
                 onStatus("Memakai $model")
-                when (val r = tryModel(provider, key, model, system, prompt, maxTokens, onStatus)) {
+                when (val r = tryModel(provider, key, model, system, prompt, maxTokens, patient, onStatus)) {
                     is Attempt.Ok -> {
                         resolver.markGood(provider, model)
                         return AiResult(r.text, model)
@@ -118,6 +129,7 @@ class AiClient(
         system: String,
         prompt: String,
         maxTokens: Int,
+        patient: Boolean,
         onStatus: (String) -> Unit
     ): Attempt {
         var attempt = 0
@@ -210,10 +222,20 @@ class AiClient(
                         resolver.markBusy(provider, model)
                         return Attempt.Skip(Kind.QUOTA)
                     }
+                    if (!patient) { // ada penyedia lain: jangan menunggu, serahkan ke mereka
+                        resolver.markBusy(provider, model)
+                        onStatus("Batas permintaan ($model), pindah penyedia...")
+                        return Attempt.Skip(Kind.BUSY)
+                    }
                     attempt++
                     backoff(attempt, res.retryAfterSec, body, onStatus, "Batas permintaan ($model)")
                 }
                 408, 500, 502, 503, 504 -> {
+                    if (!patient) {
+                        resolver.markBusy(provider, model)
+                        onStatus("Server sibuk $code ($model), pindah penyedia...")
+                        return Attempt.Skip(Kind.BUSY)
+                    }
                     attempt++
                     backoff(attempt, res.retryAfterSec, body, onStatus, "Server sibuk $code ($model)")
                 }
