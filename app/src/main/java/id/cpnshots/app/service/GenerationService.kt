@@ -94,7 +94,7 @@ class GenerationService : Service() {
                     verifyAnswers = repository.getVerifyAnswers(),
                     onProgress = { p -> onProgress(batchNumber, poolLabel, p) }
                 )
-                repository.appendBatch(newBatch)
+                withContext(Dispatchers.IO) { repository.appendBatch(newBatch) } // menulis ulang semua batch: jangan di thread utama
                 GenerationManager.end(null)
                 // Salinan versi analisis (tanpa jawaban pengguna); menimpa berkas lama bernomor batch sama.
                 val savedAt = withContext(Dispatchers.IO) { AnalysisExport.save(applicationContext, newBatch) }

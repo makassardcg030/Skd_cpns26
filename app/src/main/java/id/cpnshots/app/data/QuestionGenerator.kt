@@ -150,47 +150,61 @@ class QuestionGenerator(
         }
 
         // TIU yang jawabannya bisa dihitung dibuat oleh KODE: kunci pasti benar, tanpa kuota AI.
+        // PERHITUNGAN BERAT: dijalankan di Dispatchers.Default (bukan thread utama) agar aplikasi tidak "not responding".
         run {
             val localSubs = config.localTiuSubtopics.filter { LocalTiu.supports(it) }.toSet()
             if (localSubs.isEmpty()) return@run
             val tiu = collected.getValue(QuestionCategory.TIU)
-            val rnd = Random(System.nanoTime())
-            var made = 0
             // Jenis soal (templat) yang sudah dipakai: batch sebelumnya dan batch ini. Dipilih yang paling jarang dipakai.
             val prevTpl = previousQuestions.filter { it.category == QuestionCategory.TIU }
                 .map { LocalTiu.templateOf(it.subtopic, it.text, it.explanation) }.toSet()
             val nowCount = HashMap<String, Int>()
             tiu.forEach { nowCount.merge(LocalTiu.templateOf(it.subtopic, it.text, it.explanation), 1, Int::plus) }
-            for ((name, target) in targets.getValue(QuestionCategory.TIU)) {
-                if (name !in localSubs) continue
-                var have = haveOf(QuestionCategory.TIU, name)
-                while (have < target) {
-                    var best: LocalTiu.Draft? = null
-                    var bestPen = Int.MAX_VALUE
-                    var bestEx = ""
-                    var bestTpl = ""
-                    var got = 0
-                    var guard = 0
-                    while (got < 24 && guard < 144) {
-                        guard++
-                        val d = LocalTiu.generate(name, rnd) ?: break
-                        val ex = exactFp(d.text)
-                        if (ex in seenExact) continue
-                        got++
-                        val tpl = LocalTiu.templateOf(name, d.text, d.explanation)
-                        // jenis kembar dalam satu batch paling dihindari, lalu jenis yang dipakai batch sebelumnya
-                        val pen = 4 * (nowCount[tpl] ?: 0) + (if (tpl in prevTpl) 1 else 0)
-                        if (pen < bestPen) { best = d; bestPen = pen; bestEx = ex; bestTpl = tpl }
+            val haveBy = HashMap<String, Int>()
+            tiu.forEach { haveBy.merge(it.subtopic, 1, Int::plus) }
+            val needs = targets.getValue(QuestionCategory.TIU)
+                .filter { (name, target) -> name in localSubs && target > (haveBy[name] ?: 0) }
+                .map { (name, target) -> name to (target - (haveBy[name] ?: 0)) }
+            if (needs.isEmpty()) return@run
+
+            report("TIU: membuat soal dengan generator lokal...")
+            val made: List<Question> = withContext(Dispatchers.Default) {
+                val rnd = Random(System.nanoTime())
+                val out = ArrayList<Question>()
+                for ((name, need) in needs) {
+                    repeat(need) {
+                        currentCoroutineContext().ensureActive() // pause/batal tetap responsif
+                        var best: LocalTiu.Draft? = null
+                        var bestPen = Int.MAX_VALUE
+                        var bestEx = ""
+                        var bestTpl = ""
+                        var got = 0
+                        var guard = 0
+                        val deadline = System.nanoTime() + 150_000_000L // paling lama ~150 ms memilih kandidat per soal
+                        while (got < 24 && guard < 144) {
+                            if (got >= 1 && System.nanoTime() > deadline) break
+                            guard++
+                            val d = LocalTiu.generate(name, rnd) ?: break
+                            val ex = exactFp(d.text)
+                            if (ex in seenExact) continue
+                            got++
+                            val tpl = LocalTiu.templateOf(name, d.text, d.explanation)
+                            // jenis kembar dalam satu batch paling dihindari, lalu jenis yang dipakai batch sebelumnya
+                            val pen = 4 * (nowCount[tpl] ?: 0) + (if (tpl in prevTpl) 1 else 0)
+                            if (pen < bestPen) { best = d; bestPen = pen; bestEx = ex; bestTpl = tpl }
+                        }
+                        val d = best ?: return@repeat
+                        seenExact.add(bestEx)
+                        nowCount.merge(bestTpl, 1, Int::plus)
+                        out.add(LocalTiu.toQuestion(d, rnd))
                     }
-                    val d = best ?: break
-                    seenExact.add(bestEx)
-                    nowCount.merge(bestTpl, 1, Int::plus)
-                    tiu.add(LocalTiu.toQuestion(d, rnd)); have++; made++
                 }
+                out
             }
-            if (made > 0) {
+            if (made.isNotEmpty()) {
+                tiu.addAll(made)
                 withContext(Dispatchers.IO) { repository.saveDraft(DraftBatch(batchNumber, collected.values.flatten())) }
-                report("TIU: $made soal dibuat oleh generator lokal (kunci dihitung kode)")
+                report("TIU: ${made.size} soal dibuat oleh generator lokal (kunci dihitung kode)")
             }
         }
 

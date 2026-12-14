@@ -1,0 +1,156 @@
+diff --git a/README.md b/README.md
+index 176261b..fe0413a 100644
+--- a/README.md
++++ b/README.md
+@@ -62,3 +62,4 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
+ - **Lebih cepat & tidak macet**: saat ada penyedia lain sebagai cadangan, kena batas laju/server sibuk TIDAK lagi membuat aplikasi menunggu (model ditandai sibuk dan potongan langsung pindah penyedia); satu penyedia dibatasi `providerBudgetSec` (150 dtk) per panggilan; potongan dibagi menurut KECEPATAN teramati (detik/soal, disimpan lintas sesi) sehingga penyedia lambat kebagian sedikit; potongan diperkecil (`chunkSize` 6) dengan keluaran lebih ringkas.
+ - **Model yang konsisten tidak sesuai diabaikan**: tiap model dilacak (soal layak vs cacat: teks rusak, pemeriksa otomatis, pembahasan kosong, gugur verifikasi, keluaran tak terbaca). Bila ≥`unreliableMinSamples` soal dan ≥`unreliableBadRatio` cacat, model diblokir `unreliableCooldownHours` jam. Verifikator juga menandai kata yang tidak ada/kalimat tidak wajar.
+ - **Variasi TIU**: tiap soal lokal dipilih dari beberapa kandidat dengan jenis (templat) yang paling jarang dipakai; kumpulannya saat ini 41 jenis soal. `createdBy` kini dihitung dari sumber tiap soal, sehingga benar juga setelah pause lalu lanjut.
++- **Perbaikan "aplikasi tidak merespons" (ANR)**: pembuatan soal TIU lokal (terutama Silogisme yang menghitung semua kemungkinan diagram Venn) sebelumnya berjalan di thread utama. Kini dijalankan di `Dispatchers.Default` dengan batas ~150 ms per soal dan pengecekan pembatalan, dan Silogisme ±5× lebih cepat (topeng daerah di-cache). Penyimpanan batch juga dipindah ke thread I/O.
+diff --git a/app/src/main/java/id/cpnshots/app/data/LocalTiu.kt b/app/src/main/java/id/cpnshots/app/data/LocalTiu.kt
+index 49f59ba..035c1c7 100644
+--- a/app/src/main/java/id/cpnshots/app/data/LocalTiu.kt
++++ b/app/src/main/java/id/cpnshots/app/data/LocalTiu.kt
+@@ -461,7 +461,15 @@ object LocalTiu {
+             3 -> maskOf { has(it, s.x) && !has(it, s.y) }
+             else -> 0
+         }
+-        fun holds(model: Int, s: St) = if (s.type <= 1) model and violate(s) == 0 else model and witness(s) != 0
++        // Topeng daerah per pernyataan dihitung SEKALI (kode = tipe*16 + x*4 + y); sebelumnya dihitung ulang tiap pemanggilan.
++        val maskCache = IntArray(64) { -1 }
++        fun maskFor(s: St): Int {
++            val code = s.type * 16 + s.x * 4 + s.y
++            var m = maskCache[code]
++            if (m < 0) { m = if (s.type <= 1) violate(s) else witness(s); maskCache[code] = m }
++            return m
++        }
++        fun holds(model: Int, s: St) = if (s.type <= 1) model and maskFor(s) == 0 else model and maskFor(s) != 0
+ 
+         val premiseCount = if (n == 4) 3 else (if (r.nextInt(3) == 0) 3 else 2)
+         val premises = mutableListOf<St>()
+@@ -472,14 +480,15 @@ object LocalTiu {
+         if (premises.distinct().size != premises.size) return null
+ 
+         val allModels = 0 until (1 shl rc)
+-        val s1 = allModels.filter { m -> premises.all { holds(m, it) } }
++        val s1 = allModels.filter { m -> premises.all { holds(m, it) } }.toIntArray()
+         val nonEmptyTerm = IntArray(n) { t -> maskOf { has(it, t) } }
+-        val s2 = s1.filter { m -> (0 until n).all { t -> m and nonEmptyTerm[t] != 0 } }
++        val s2 = s1.filter { m -> (0 until n).all { t -> m and nonEmptyTerm[t] != 0 } }.toIntArray()
+         if (s2.isEmpty()) return null
+ 
+         val candidates = ArrayList<St>()
+         for (t in 0..3) for (x in 0 until n) for (y in 0 until n) if (x != y) candidates.add(St(t, x, y))
+-        fun truthKey(s: St): String { val sb = StringBuilder(); for (m in allModels) sb.append(if (holds(m, s)) '1' else '0'); return sb.toString() }
++        // Sidik jari nilai kebenaran pernyataan atas SEMUA model (64-bit, tanpa membuat string 32 ribu karakter).
++        fun truthKey(s: St): Long { var h = -3750763034362895579L; for (m in allModels) h = (h xor (if (holds(m, s)) 1L else 0L)) * 1099511628211L; return h }
+         val keyOf = candidates.associateWith { truthKey(it) }
+         val premiseKeys = premises.map { keyOf[it] ?: truthKey(it) }.toSet()
+ 
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+index eb1de98..d4d3494 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+@@ -150,47 +150,61 @@ class QuestionGenerator(
+         }
+ 
+         // TIU yang jawabannya bisa dihitung dibuat oleh KODE: kunci pasti benar, tanpa kuota AI.
++        // PERHITUNGAN BERAT: dijalankan di Dispatchers.Default (bukan thread utama) agar aplikasi tidak "not responding".
+         run {
+             val localSubs = config.localTiuSubtopics.filter { LocalTiu.supports(it) }.toSet()
+             if (localSubs.isEmpty()) return@run
+             val tiu = collected.getValue(QuestionCategory.TIU)
+-            val rnd = Random(System.nanoTime())
+-            var made = 0
+             // Jenis soal (templat) yang sudah dipakai: batch sebelumnya dan batch ini. Dipilih yang paling jarang dipakai.
+             val prevTpl = previousQuestions.filter { it.category == QuestionCategory.TIU }
+                 .map { LocalTiu.templateOf(it.subtopic, it.text, it.explanation) }.toSet()
+             val nowCount = HashMap<String, Int>()
+             tiu.forEach { nowCount.merge(LocalTiu.templateOf(it.subtopic, it.text, it.explanation), 1, Int::plus) }
+-            for ((name, target) in targets.getValue(QuestionCategory.TIU)) {
+-                if (name !in localSubs) continue
+-                var have = haveOf(QuestionCategory.TIU, name)
+-                while (have < target) {
+-                    var best: LocalTiu.Draft? = null
+-                    var bestPen = Int.MAX_VALUE
+-                    var bestEx = ""
+-                    var bestTpl = ""
+-                    var got = 0
+-                    var guard = 0
+-                    while (got < 24 && guard < 144) {
+-                        guard++
+-                        val d = LocalTiu.generate(name, rnd) ?: break
+-                        val ex = exactFp(d.text)
+-                        if (ex in seenExact) continue
+-                        got++
+-                        val tpl = LocalTiu.templateOf(name, d.text, d.explanation)
+-                        // jenis kembar dalam satu batch paling dihindari, lalu jenis yang dipakai batch sebelumnya
+-                        val pen = 4 * (nowCount[tpl] ?: 0) + (if (tpl in prevTpl) 1 else 0)
+-                        if (pen < bestPen) { best = d; bestPen = pen; bestEx = ex; bestTpl = tpl }
++            val haveBy = HashMap<String, Int>()
++            tiu.forEach { haveBy.merge(it.subtopic, 1, Int::plus) }
++            val needs = targets.getValue(QuestionCategory.TIU)
++                .filter { (name, target) -> name in localSubs && target > (haveBy[name] ?: 0) }
++                .map { (name, target) -> name to (target - (haveBy[name] ?: 0)) }
++            if (needs.isEmpty()) return@run
++
++            report("TIU: membuat soal dengan generator lokal...")
++            val made: List<Question> = withContext(Dispatchers.Default) {
++                val rnd = Random(System.nanoTime())
++                val out = ArrayList<Question>()
++                for ((name, need) in needs) {
++                    repeat(need) {
++                        currentCoroutineContext().ensureActive() // pause/batal tetap responsif
++                        var best: LocalTiu.Draft? = null
++                        var bestPen = Int.MAX_VALUE
++                        var bestEx = ""
++                        var bestTpl = ""
++                        var got = 0
++                        var guard = 0
++                        val deadline = System.nanoTime() + 150_000_000L // paling lama ~150 ms memilih kandidat per soal
++                        while (got < 24 && guard < 144) {
++                            if (got >= 1 && System.nanoTime() > deadline) break
++                            guard++
++                            val d = LocalTiu.generate(name, rnd) ?: break
++                            val ex = exactFp(d.text)
++                            if (ex in seenExact) continue
++                            got++
++                            val tpl = LocalTiu.templateOf(name, d.text, d.explanation)
++                            // jenis kembar dalam satu batch paling dihindari, lalu jenis yang dipakai batch sebelumnya
++                            val pen = 4 * (nowCount[tpl] ?: 0) + (if (tpl in prevTpl) 1 else 0)
++                            if (pen < bestPen) { best = d; bestPen = pen; bestEx = ex; bestTpl = tpl }
++                        }
++                        val d = best ?: return@repeat
++                        seenExact.add(bestEx)
++                        nowCount.merge(bestTpl, 1, Int::plus)
++                        out.add(LocalTiu.toQuestion(d, rnd))
+                     }
+-                    val d = best ?: break
+-                    seenExact.add(bestEx)
+-                    nowCount.merge(bestTpl, 1, Int::plus)
+-                    tiu.add(LocalTiu.toQuestion(d, rnd)); have++; made++
+                 }
++                out
+             }
+-            if (made > 0) {
++            if (made.isNotEmpty()) {
++                tiu.addAll(made)
+                 withContext(Dispatchers.IO) { repository.saveDraft(DraftBatch(batchNumber, collected.values.flatten())) }
+-                report("TIU: $made soal dibuat oleh generator lokal (kunci dihitung kode)")
++                report("TIU: ${made.size} soal dibuat oleh generator lokal (kunci dihitung kode)")
+             }
+         }
+ 
+diff --git a/app/src/main/java/id/cpnshots/app/service/GenerationService.kt b/app/src/main/java/id/cpnshots/app/service/GenerationService.kt
+index d22587f..b88279c 100644
+--- a/app/src/main/java/id/cpnshots/app/service/GenerationService.kt
++++ b/app/src/main/java/id/cpnshots/app/service/GenerationService.kt
+@@ -94,7 +94,7 @@ class GenerationService : Service() {
+                     verifyAnswers = repository.getVerifyAnswers(),
+                     onProgress = { p -> onProgress(batchNumber, poolLabel, p) }
+                 )
+-                repository.appendBatch(newBatch)
++                withContext(Dispatchers.IO) { repository.appendBatch(newBatch) } // menulis ulang semua batch: jangan di thread utama
+                 GenerationManager.end(null)
+                 // Salinan versi analisis (tanpa jawaban pengguna); menimpa berkas lama bernomor batch sama.
+                 val savedAt = withContext(Dispatchers.IO) { AnalysisExport.save(applicationContext, newBatch) }

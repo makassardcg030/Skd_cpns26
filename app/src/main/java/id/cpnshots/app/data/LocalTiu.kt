@@ -461,7 +461,15 @@ object LocalTiu {
             3 -> maskOf { has(it, s.x) && !has(it, s.y) }
             else -> 0
         }
-        fun holds(model: Int, s: St) = if (s.type <= 1) model and violate(s) == 0 else model and witness(s) != 0
+        // Topeng daerah per pernyataan dihitung SEKALI (kode = tipe*16 + x*4 + y); sebelumnya dihitung ulang tiap pemanggilan.
+        val maskCache = IntArray(64) { -1 }
+        fun maskFor(s: St): Int {
+            val code = s.type * 16 + s.x * 4 + s.y
+            var m = maskCache[code]
+            if (m < 0) { m = if (s.type <= 1) violate(s) else witness(s); maskCache[code] = m }
+            return m
+        }
+        fun holds(model: Int, s: St) = if (s.type <= 1) model and maskFor(s) == 0 else model and maskFor(s) != 0
 
         val premiseCount = if (n == 4) 3 else (if (r.nextInt(3) == 0) 3 else 2)
         val premises = mutableListOf<St>()
@@ -472,14 +480,15 @@ object LocalTiu {
         if (premises.distinct().size != premises.size) return null
 
         val allModels = 0 until (1 shl rc)
-        val s1 = allModels.filter { m -> premises.all { holds(m, it) } }
+        val s1 = allModels.filter { m -> premises.all { holds(m, it) } }.toIntArray()
         val nonEmptyTerm = IntArray(n) { t -> maskOf { has(it, t) } }
-        val s2 = s1.filter { m -> (0 until n).all { t -> m and nonEmptyTerm[t] != 0 } }
+        val s2 = s1.filter { m -> (0 until n).all { t -> m and nonEmptyTerm[t] != 0 } }.toIntArray()
         if (s2.isEmpty()) return null
 
         val candidates = ArrayList<St>()
         for (t in 0..3) for (x in 0 until n) for (y in 0 until n) if (x != y) candidates.add(St(t, x, y))
-        fun truthKey(s: St): String { val sb = StringBuilder(); for (m in allModels) sb.append(if (holds(m, s)) '1' else '0'); return sb.toString() }
+        // Sidik jari nilai kebenaran pernyataan atas SEMUA model (64-bit, tanpa membuat string 32 ribu karakter).
+        fun truthKey(s: St): Long { var h = -3750763034362895579L; for (m in allModels) h = (h xor (if (holds(m, s)) 1L else 0L)) * 1099511628211L; return h }
         val keyOf = candidates.associateWith { truthKey(it) }
         val premiseKeys = premises.map { keyOf[it] ?: truthKey(it) }.toSet()
 
