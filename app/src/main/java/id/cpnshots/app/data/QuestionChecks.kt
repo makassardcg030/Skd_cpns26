@@ -17,7 +17,7 @@ object QuestionChecks {
     // Opsi TKP yang diawali kata pasif/negatif tidak boleh berskor 4-5 ("Menyalahkan...", "Mengabaikan keamanan...").
     // "Mengabaikan permintaan/provokasi/tekanan..." dikecualikan karena bisa jadi sikap yang benar.
     private val passiveStart = Regex(
-        "(?i)^(menyalahkan|membiarkan|memalsukan|berbohong|menyembunyikan|mendiamkan|menghindari|" +
+        "(?i)^(menyalahkan|membiarkan|memalsukan|berbohong|menyembunyikan|mendiamkan|menghindari|mengeluh|mengeluhkan|" +
             "mengabaikan(?!\\s+(permintaan|provokasi|ajakan|tekanan|bujukan|intimidasi|ancaman|hasutan|tawaran|ujaran|cemoohan)))\\b"
     )
     private val numberToken = Regex("\\d+(?:[.,]\\d+)*")
@@ -69,6 +69,8 @@ object QuestionChecks {
             q.options.any { it.score >= 4 && passiveStart.containsMatchIn(it.text.trim()) }
         ) return "opsi pasif/negatif berskor tinggi (gradasi skor TKP janggal)"
 
+        if (shortStem(q) && genericAboutOptions(q)) return "soal sederhana dengan pembahasan generik"
+
         val keyIdx = AnalysisStats.keyIndex(q)
         if (q.category == QuestionCategory.TIU) {
             if (admission.containsMatchIn(q.explanation)) return "pembahasan mengaku kunci tidak pas"
@@ -99,11 +101,48 @@ object QuestionChecks {
     /** Kemiripan kata pembahasan dengan tiap opsi; true bila jelas lebih mirip opsi lain daripada kunci. */
     internal fun explanationPointsElsewhere(q: Question, keyIdx: Int): Boolean {
         val e = tokens(q.explanation)
-        val sc = q.options.map { o ->
-            val t = tokens(o.text)
+        val optTokens = q.options.map { tokens(it.text) }
+        val sc = optTokens.mapIndexed { i, t ->
             e.intersect(t).size / (sqrt(t.size.toDouble()).takeIf { it > 0 } ?: 1.0)
         }
         val best = sc.indices.maxByOrNull { sc[it] } ?: return false
-        return best != keyIdx && sc[best] >= 1.5 * sc[keyIdx] && sc[best] >= 1.5
+        if (best != keyIdx && sc[best] >= 1.5 * sc[keyIdx] && sc[best] >= 1.5) return true
+        // Kunci sama sekali tidak disebut sementara opsi lain disebut >= 2 kata. Dilewati bila opsi-opsinya sendiri
+        // hampir sama (soal Bahasa Indonesia tentang perbaikan kalimat), karena di sana kata pasti terbagi.
+        val overlap = optTokens.map { e.intersect(it).size }
+        val bestOv = overlap.indices.maxByOrNull { overlap[it] } ?: return false
+        return best != keyIdx && overlap[keyIdx] == 0 && overlap[bestOv] >= 2 && bestOv != keyIdx && optionSimilarity(optTokens) < 0.5
+    }
+
+    /** Rata-rata kemiripan (Jaccard) antar pasangan opsi; tinggi = opsi hampir sama kata demi kata. */
+    internal fun optionSimilarity(sets: List<Set<String>>): Double {
+        var sum = 0.0; var n = 0
+        for (i in sets.indices) for (j in i + 1 until sets.size) {
+            val u = sets[i].union(sets[j]).size
+            if (u > 0) { sum += sets[i].intersect(sets[j]).size.toDouble() / u; n++ }
+        }
+        return if (n == 0) 0.0 else sum / n
+    }
+
+    private fun isScenarioType(q: Question) = q.category != QuestionCategory.TIU && q.subtopic != "Bahasa Indonesia"
+
+    /** Soal skenario yang terlalu pendek untuk disebut HOTS (< 150 karakter). */
+    internal fun shortStem(q: Question) = isScenarioType(q) && q.text.trim().length < 150
+
+    /** Pembahasan yang tidak menyebut isi satu pun opsi (templat generik). */
+    internal fun genericAboutOptions(q: Question): Boolean {
+        val e = tokens(q.explanation)
+        return q.options.none { e.intersect(tokens(it.text)).isNotEmpty() }
+    }
+
+    /**
+     * Sinyal LUNAK: soal tidak dibuang, tetapi dihitung sebagai cacat pada pelacak mutu model, sehingga model yang
+     * terus-menerus menghasilkan soal sederhana/generik akhirnya diabaikan.
+     */
+    fun softIssue(q: Question): String? = when {
+        !isScenarioType(q) -> null
+        shortStem(q) -> "soal terlalu sederhana"
+        genericAboutOptions(q) -> "pembahasan generik"
+        else -> null
     }
 }

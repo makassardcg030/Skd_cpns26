@@ -63,6 +63,8 @@ class AiClient(
         patient: Boolean = true,
         /** > 0 = batas waktu total (detik) untuk semua percobaan model pada penyedia ini. */
         budgetSec: Int = 0,
+        /** > 0 = batas baca per permintaan (detik), tidak melebihi requestTimeoutSec. */
+        timeoutSec: Int = 0,
         onStatus: (String) -> Unit
     ): AiResult {
         val key = apiKey.trim()
@@ -75,6 +77,12 @@ class AiClient(
         var sawGone = false
         val startedNs = System.nanoTime()
         fun overBudget() = budgetSec > 0 && (System.nanoTime() - startedNs) / 1_000_000_000L >= budgetSec
+        // Batas baca satu percobaan tidak boleh melebihi sisa anggaran waktu (agar total panggilan ~ budgetSec, bukan budgetSec + timeout).
+        fun effectiveTimeout(): Int {
+            if (budgetSec <= 0) return timeoutSec
+            val remaining = (budgetSec - ((System.nanoTime() - startedNs) / 1_000_000_000L).toInt()).coerceAtLeast(5)
+            return if (timeoutSec > 0) minOf(timeoutSec, remaining) else remaining
+        }
 
         for (round in 0 until 2) {
             if (overBudget()) { sawBusy = true; break }
@@ -94,7 +102,7 @@ class AiClient(
                 if (overBudget()) { sawBusy = true; break }
                 onModel(model)
                 onStatus("Memakai $model")
-                when (val r = tryModel(provider, key, model, system, prompt, maxTokens, patient, onStatus)) {
+                when (val r = tryModel(provider, key, model, system, prompt, maxTokens, patient, effectiveTimeout(), onStatus)) {
                     is Attempt.Ok -> {
                         resolver.markGood(provider, model)
                         return AiResult(r.text, model)
@@ -130,6 +138,7 @@ class AiClient(
         prompt: String,
         maxTokens: Int,
         patient: Boolean,
+        timeoutSec: Int,
         onStatus: (String) -> Unit
     ): Attempt {
         var attempt = 0
@@ -145,7 +154,7 @@ class AiClient(
             }
 
             val res: HttpResult? = try {
-                send(provider, key, model, system, prompt, maxTokens, mode, useJsonMode)
+                send(provider, key, model, system, prompt, maxTokens, mode, useJsonMode, timeoutSec)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: UnknownHostException) {
@@ -281,10 +290,11 @@ class AiClient(
         prompt: String,
         maxTokens: Int,
         thinkingMode: Int,
-        jsonMode: Boolean
+        jsonMode: Boolean,
+        timeoutSec: Int
     ): HttpResult {
         val pc = config.providers.getValue(provider.id)
-        val timeoutMs = config.requestTimeoutSec * 1000
+        val timeoutMs = (if (timeoutSec > 0) minOf(timeoutSec, config.requestTimeoutSec) else config.requestTimeoutSec) * 1000
         return if (provider == AiProvider.GEMINI) {
             val body = JSONObject().apply {
                 put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))

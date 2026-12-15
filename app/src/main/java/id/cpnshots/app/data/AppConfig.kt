@@ -49,6 +49,12 @@ data class AppConfig(
     val maxKeyLongestFraction: Double,
     /** Batas waktu total satu penyedia untuk satu panggilan (semua percobaan model) bila ada penyedia lain sebagai cadangan. */
     val providerBudgetSec: Int,
+    /** Verifikasi: batas waktu total & batas baca per permintaan (jawabannya pendek, jadi tidak perlu lama). */
+    val verifyBudgetSec: Int,
+    val verifyTimeoutSec: Int,
+    /** Pemutus sirkuit: gagal beruntun sekian kali -> penyedia dijeda sekian menit. */
+    val breakerThreshold: Int,
+    val breakerCooldownMin: Int,
     /** Model dianggap tidak andal bila minimal sekian soal terhitung dan sekian persen cacat; lalu diabaikan. */
     val unreliableMinSamples: Int,
     val unreliableBadRatio: Double,
@@ -118,7 +124,11 @@ data class AppConfig(
                 referenceBudgetChars = root.optInt("referenceBudgetChars", 1800).coerceIn(300, 6000),
                 maxKeyLengthRatio = root.optDouble("maxKeyLengthRatio", 1.5).coerceIn(0.0, 5.0),
                 maxKeyLongestFraction = root.optDouble("maxKeyLongestFraction", 0.3).coerceIn(0.0, 1.0),
-                providerBudgetSec = root.optInt("providerBudgetSec", 150).coerceAtLeast(30),
+                providerBudgetSec = root.optInt("providerBudgetSec", 90).coerceAtLeast(30),
+                verifyBudgetSec = root.optInt("verifyBudgetSec", 45).coerceAtLeast(15),
+                verifyTimeoutSec = root.optInt("verifyTimeoutSec", 35).coerceAtLeast(10),
+                breakerThreshold = root.optInt("breakerThreshold", 2).coerceAtLeast(1),
+                breakerCooldownMin = root.optInt("breakerCooldownMin", 8).coerceAtLeast(1),
                 unreliableMinSamples = root.optInt("unreliableMinSamples", 12).coerceAtLeast(4),
                 unreliableBadRatio = root.optDouble("unreliableBadRatio", 0.6).coerceIn(0.3, 1.0),
                 unreliableCooldownHours = root.optInt("unreliableCooldownHours", 72).coerceAtLeast(1),

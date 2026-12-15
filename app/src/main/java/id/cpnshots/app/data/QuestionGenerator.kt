@@ -92,6 +92,8 @@ class QuestionGenerator(
         collected.values.flatten().forEach { seenExact.add(exactFp(it.text)) }
 
         val referenceText = repository.getReferenceText()
+        // Penyedia yang gagal/lambat berturut-turut dijeda sementara (bukan dicoba terus tiap potongan).
+        val breaker = CircuitBreaker<AiProvider>(config.breakerThreshold, config.breakerCooldownMin * 60_000L)
         val alive = providers.toMutableList()
         val semaphores = providers.associate { it.provider to Semaphore(config.providers[it.provider.id]?.parallel ?: 2) }
         val totalParallel = providers.sumOf { config.providers[it.provider.id]?.parallel ?: 2 }
@@ -232,7 +234,7 @@ class QuestionGenerator(
             val prompt = buildPrompt(cat, n, batchNumber, quotas, avoid, reference)
 
             // Urutan penyedia untuk potongan ini: mulai dari giliran [rotation], lalu sisanya sebagai cadangan.
-            val snapshot = alive.toList()
+            val snapshot = alive.filter { !breaker.isOpen(it.provider) }.ifEmpty { alive.toList() }
             if (snapshot.isEmpty()) return
             val order = ProviderScheduler.order(
                 snapshot, rotation,
@@ -280,6 +282,9 @@ class QuestionGenerator(
                         )
                     }
                     lastError = e
+                    if (!e.fatal && !e.quota && breaker.failure(pk.provider)) {
+                        report("$pName dijeda ${config.breakerCooldownMin} menit (gagal/lambat berturut-turut)")
+                    }
                     if (e.fatal) {
                         if (alive.size <= 1) throw e
                         bench(pk.provider, "key ditolak / tidak dapat dipakai")
@@ -295,6 +300,7 @@ class QuestionGenerator(
                 val genSeconds = (System.nanoTime() - startedNs) / 1e9
                 resolver.recordSpeed(pk.provider, genSeconds / n)
                 val callRec = st.record("$pName • ${result.model}", n, genSeconds, ok = true)
+                breaker.success(pk.provider)
 
                 val parsedAll = QuestionParser.parse(result.text, cat)
                 val parsed = parsedAll
@@ -382,9 +388,11 @@ class QuestionGenerator(
                 // TIU selalu diverifikasi (AI sering salah hitung/logika), terlepas dari saklar verifikasi.
                 if ((verifyAnswers || cat == QuestionCategory.TIU) && (cat != QuestionCategory.TKP || config.verifyTkp)) {
                     report("${cat.code}: memverifikasi ${fresh.size} jawaban dengan AI independen...")
-                    val others = alive.filter { it.provider != pk.provider }
-                    val shift = if (others.isEmpty()) 0 else Math.floorMod(rotation, others.size)
-                    val verifierOrder = others.drop(shift) + others.take(shift) + alive.filter { it.provider == pk.provider }
+                    // Verifikator: ikuti kecepatan teramati, lewati penyedia yang sedang dijeda; penyedia lain lebih disukai
+                    // (independen) kecuali jauh lebih lambat daripada pembuat soalnya.
+                    val pool = alive.filter { !breaker.isOpen(it.provider) }.ifEmpty { alive.toList() }
+                    val verifierOrder = VerifierOrder.order(pool, own = pool.firstOrNull { it.provider == pk.provider },
+                        speed = { resolver.speedOf(it.provider) })
                     val verifyStartNs = System.nanoTime()
                     val v = verifier.verify(
                         candidates = verifierOrder,
@@ -394,6 +402,11 @@ class QuestionGenerator(
                         generatorModel = result.model,
                         gate = { semaphores.getValue(it) },
                         onQuotaExhausted = { bench(it, "kuota gratis habis") },
+                        onAttempt = { prov, sec, ok, note ->
+                            st.record("verifikasi • ${prov.shortName}", fresh.size, sec, ok, note)
+                            if (ok) breaker.success(prov)
+                            else if (note != "kuota habis" && breaker.failure(prov)) report("${prov.shortName} dijeda ${config.breakerCooldownMin} menit (verifikasi gagal/lambat berturut-turut)")
+                        },
                         onStatus = { msg -> report("${cat.code}: $msg") }
                     )
                     st.verifyCalls++
@@ -418,6 +431,10 @@ class QuestionGenerator(
                     if (accepted.isEmpty()) return
                 }
                 qGood = accepted.size
+                // soal tetap dipakai, tetapi yang berbau sederhana/generik dihitung cacat pada pelacak mutu model
+                val soft = accepted.count { QuestionChecks.softIssue(it) != null }
+                qGood -= soft
+                qBad += soft
                 callRec.accepted = accepted.size
                 if (resolver.recordQuality(pk.provider, result.model, qGood, qBad)) {
                     report("${cat.code}: ${result.model} diabaikan (konsisten menghasilkan soal tidak sesuai)")

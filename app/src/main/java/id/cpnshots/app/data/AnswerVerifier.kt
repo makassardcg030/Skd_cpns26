@@ -41,6 +41,8 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
         generatorModel: String,
         gate: (AiProvider) -> Semaphore,
         onQuotaExhausted: (AiProvider) -> Unit,
+        /** Dilaporkan tiap percobaan verifikasi: penyedia, detik, berhasil?, catatan. */
+        onAttempt: (AiProvider, Double, Boolean, String) -> Unit = { _, _, _, _ -> },
         onStatus: (String) -> Unit
     ): VerifyResult {
         if (questions.isEmpty()) return VerifyResult(emptyList(), 0, 0, 0, "")
@@ -49,8 +51,10 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
         val prompt = buildPrompt(questions, perms, cat, reference)
 
         for (c in candidates) {
+            var startedNs = 0L
             val result = try {
                 gate(c.provider).withPermit {
+                    startedNs = System.nanoTime()
                     client.generate(
                         provider = c.provider,
                         apiKey = c.apiKey,
@@ -59,16 +63,22 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
                         maxTokens = questions.size * config.verifyTokensPerQuestion + 200,
                         excludeModel = if (c.provider == generatorProvider) generatorModel else null,
                         patient = candidates.size <= 1,
-                        budgetSec = if (candidates.size > 1) config.providerBudgetSec else 0,
+                        budgetSec = if (candidates.size > 1) config.verifyBudgetSec else 0,
+                        timeoutSec = config.verifyTimeoutSec,
                         onStatus = onStatus
                     )
                 }
             } catch (e: AiException) {
+                if (startedNs != 0L) {
+                    onAttempt(c.provider, (System.nanoTime() - startedNs) / 1e9, false,
+                        if (e.quota) "kuota habis" else (e.message ?: "gagal").take(60))
+                }
                 if (e.quota) onQuotaExhausted(c.provider)
                 onStatus("Verifikasi via ${c.provider.shortName} gagal (${e.message?.take(50)}), coba penyedia lain")
                 continue
             }
 
+            onAttempt(c.provider, (System.nanoTime() - startedNs) / 1e9, true, "")
             val verdicts = QuestionParser.scanObjects(result.text)
             if (verdicts.isEmpty()) {
                 onStatus("Format verifikasi ${c.provider.shortName} tidak terbaca, coba penyedia lain")
