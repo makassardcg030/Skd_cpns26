@@ -57,8 +57,10 @@ class QuestionGenerator(
         batchNumber: Int,
         previousBatches: List<BatchData>,
         verifyAnswers: Boolean,
-        onProgress: (GenProgress) -> Unit
+        onProgress: (GenProgress) -> Unit,
+        stats: GenStats? = null
     ): BatchData {
+        val st = stats ?: GenStats()
         require(providers.isNotEmpty()) { "Tidak ada penyedia AI yang dipilih." }
         resolver.beginSession()
         val total = QuestionCategory.entries.sumOf { it.targetCount }
@@ -168,6 +170,7 @@ class QuestionGenerator(
             if (needs.isEmpty()) return@run
 
             report("TIU: membuat soal dengan generator lokal...")
+            val localStartNs = System.nanoTime()
             val made: List<Question> = withContext(Dispatchers.Default) {
                 val rnd = Random(System.nanoTime())
                 val out = ArrayList<Question>()
@@ -201,6 +204,7 @@ class QuestionGenerator(
                 }
                 out
             }
+            st.localSeconds += (System.nanoTime() - localStartNs) / 1e9
             if (made.isNotEmpty()) {
                 tiu.addAll(made)
                 withContext(Dispatchers.IO) { repository.saveDraft(DraftBatch(batchNumber, collected.values.flatten())) }
@@ -266,6 +270,14 @@ class QuestionGenerator(
                     if (startedNs != 0L) {
                         val sec = (System.nanoTime() - startedNs) / 1e9
                         if (sec >= 10.0) resolver.recordSpeed(pk.provider, sec / n)
+                        st.record(
+                            pName, n, sec, ok = false,
+                            note = when {
+                                e.quota -> "kuota habis"
+                                e.fatal -> "key ditolak/tidak dapat dipakai"
+                                else -> (e.message ?: "gagal").take(70)
+                            }
+                        )
                     }
                     lastError = e
                     if (e.fatal) {
@@ -280,7 +292,9 @@ class QuestionGenerator(
                 }
                 currentModel = result.model
                 currentProvider = pName
-                resolver.recordSpeed(pk.provider, (System.nanoTime() - startedNs) / 1e9 / n)
+                val genSeconds = (System.nanoTime() - startedNs) / 1e9
+                resolver.recordSpeed(pk.provider, genSeconds / n)
+                val callRec = st.record("$pName • ${result.model}", n, genSeconds, ok = true)
 
                 val parsedAll = QuestionParser.parse(result.text, cat)
                 val parsed = parsedAll
@@ -371,6 +385,7 @@ class QuestionGenerator(
                     val others = alive.filter { it.provider != pk.provider }
                     val shift = if (others.isEmpty()) 0 else Math.floorMod(rotation, others.size)
                     val verifierOrder = others.drop(shift) + others.take(shift) + alive.filter { it.provider == pk.provider }
+                    val verifyStartNs = System.nanoTime()
                     val v = verifier.verify(
                         candidates = verifierOrder,
                         questions = fresh,
@@ -381,6 +396,8 @@ class QuestionGenerator(
                         onQuotaExhausted = { bench(it, "kuota gratis habis") },
                         onStatus = { msg -> report("${cat.code}: $msg") }
                     )
+                    st.verifyCalls++
+                    st.verifySeconds += (System.nanoTime() - verifyStartNs) / 1e9
                     accepted = v.kept
                     qBad += v.dropped
                     if (cat != QuestionCategory.TIU) {
@@ -401,6 +418,7 @@ class QuestionGenerator(
                     if (accepted.isEmpty()) return
                 }
                 qGood = accepted.size
+                callRec.accepted = accepted.size
                 if (resolver.recordQuality(pk.provider, result.model, qGood, qBad)) {
                     report("${cat.code}: ${result.model} diabaikan (konsisten menghasilkan soal tidak sesuai)")
                 }

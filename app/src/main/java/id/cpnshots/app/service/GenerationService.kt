@@ -17,6 +17,7 @@ import id.cpnshots.app.data.AiClient
 import id.cpnshots.app.data.AnalysisExport
 import id.cpnshots.app.data.AppConfig
 import id.cpnshots.app.data.BatchRepository
+import id.cpnshots.app.data.GenStats
 import id.cpnshots.app.data.ModelResolver
 import id.cpnshots.app.data.QuestionGenerator
 import id.cpnshots.app.data.Syllabus
@@ -87,17 +88,19 @@ class GenerationService : Service() {
 
         val job: Job = scope.launch {
             try {
+                val genStats = GenStats()
                 val newBatch = generator.generateBatch(
                     providers = providers,
                     batchNumber = batchNumber,
                     previousBatches = batches,
                     verifyAnswers = repository.getVerifyAnswers(),
-                    onProgress = { p -> onProgress(batchNumber, poolLabel, p) }
+                    onProgress = { p -> onProgress(batchNumber, poolLabel, p) },
+                    stats = genStats
                 )
                 withContext(Dispatchers.IO) { repository.appendBatch(newBatch) } // menulis ulang semua batch: jangan di thread utama
                 GenerationManager.end(null)
                 // Salinan versi analisis (tanpa jawaban pengguna); menimpa berkas lama bernomor batch sama.
-                val savedAt = withContext(Dispatchers.IO) { AnalysisExport.save(applicationContext, newBatch) }
+                val savedAt = withContext(Dispatchers.IO) { AnalysisExport.save(applicationContext, newBatch, genStats) }
                 resultTitle = "Batch $batchNumber selesai"
                 resultText = "${newBatch.questions.size} soal siap dikerjakan (${newBatch.createdBy})." +
                     if (savedAt != null) "\nSalinan analisis: $savedAt" else "\nSalinan analisis gagal disimpan."

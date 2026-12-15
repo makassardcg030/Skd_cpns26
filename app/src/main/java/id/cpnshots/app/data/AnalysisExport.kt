@@ -29,8 +29,8 @@ object AnalysisExport {
     fun fileName(batchNumber: Int) = "skd_analisis_batch_$batchNumber.json"
 
     /** Mengembalikan lokasi berkas untuk ditampilkan ke pengguna, atau null bila gagal (tidak pernah melempar). */
-    fun save(context: Context, batch: BatchData): String? = try {
-        val bytes = buildJson(batch).toByteArray(Charsets.UTF_8)
+    fun save(context: Context, batch: BatchData, stats: GenStats? = null): String? = try {
+        val bytes = buildJson(batch, stats).toByteArray(Charsets.UTF_8)
         val name = fileName(batch.batchNumber)
         if (Build.VERSION.SDK_INT >= 29) {
             saveMediaStore(context, name, bytes)
@@ -44,7 +44,7 @@ object AnalysisExport {
         null
     }
 
-    fun buildJson(batch: BatchData): String {
+    fun buildJson(batch: BatchData, genStats: GenStats? = null): String {
         val stats = AnalysisStats.compute(batch.questions)
         val root = JSONObject()
         root.put("format", "skd-analisis-v1")
@@ -70,6 +70,7 @@ object AnalysisExport {
             })
         }
         root.put("statistik", st)
+        genStats?.let { root.put("waktu_pembuatan", timingJson(it)) }
 
         val arr = JSONArray()
         batch.questions.forEach { q ->
@@ -91,6 +92,28 @@ object AnalysisExport {
         }
         root.put("soal", arr)
         return root.toString(2)
+    }
+
+    private fun round1(x: Double) = Math.round(x * 10) / 10.0
+
+    private fun timingJson(g: GenStats): JSONObject {
+        val o = JSONObject()
+        o.put("catatan", "Hanya sesi terakhir; bila pembuatan pernah di-pause lalu dilanjutkan, sesi sebelumnya tidak tercatat.")
+        o.put("total_detik_sesi_ini", round1(g.totalSeconds()))
+        o.put("tiu_lokal_detik", round1(g.localSeconds))
+        o.put("verifikasi", JSONObject().put("panggilan", g.verifyCalls).put("detik_total", round1(g.verifySeconds)))
+        val per = JSONObject()
+        g.summaries().forEach { (src, s) ->
+            per.put(src, JSONObject().apply {
+                put("panggilan", s.calls); put("berhasil", s.ok); put("gagal", s.failed)
+                put("detik_rata2_per_panggilan", round1(s.avgSeconds))
+                put("detik_per_soal", round1(s.secPerQuestion))
+                put("soal_diminta", s.requested); put("soal_diterima", s.accepted)
+                if (s.failureNotes.isNotEmpty()) put("alasan_gagal", JSONArray(s.failureNotes))
+            })
+        }
+        o.put("per_sumber", per)
+        return o
     }
 
     private fun saveMediaStore(context: Context, name: String, bytes: ByteArray) {

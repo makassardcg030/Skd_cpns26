@@ -1,0 +1,302 @@
+diff --git a/README.md b/README.md
+index fe0413a..533df3a 100644
+--- a/README.md
++++ b/README.md
+@@ -63,3 +63,4 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
+ - **Model yang konsisten tidak sesuai diabaikan**: tiap model dilacak (soal layak vs cacat: teks rusak, pemeriksa otomatis, pembahasan kosong, gugur verifikasi, keluaran tak terbaca). Bila ≥`unreliableMinSamples` soal dan ≥`unreliableBadRatio` cacat, model diblokir `unreliableCooldownHours` jam. Verifikator juga menandai kata yang tidak ada/kalimat tidak wajar.
+ - **Variasi TIU**: tiap soal lokal dipilih dari beberapa kandidat dengan jenis (templat) yang paling jarang dipakai; kumpulannya saat ini 41 jenis soal. `createdBy` kini dihitung dari sumber tiap soal, sehingga benar juga setelah pause lalu lanjut.
+ - **Perbaikan "aplikasi tidak merespons" (ANR)**: pembuatan soal TIU lokal (terutama Silogisme yang menghitung semua kemungkinan diagram Venn) sebelumnya berjalan di thread utama. Kini dijalankan di `Dispatchers.Default` dengan batas ~150 ms per soal dan pengecekan pembatalan, dan Silogisme ±5× lebih cepat (topeng daerah di-cache). Penyimpanan batch juga dipindah ke thread I/O.
++- **Tindak lanjut analisis Batch 4**: (1) model NVIDIA non-obrolan (`ising-calibration`, keluarga protein/sains, dll.) disaring dari daftar kandidat; (2) soal TKP dengan opsi berawalan kata pasif/negatif ("Menyalahkan…", "Mengabaikan situasi…", "Menghindari…", "Membiarkan…") berskor 4–5 dibuang tanpa perlu verifikasi ("Mengabaikan permintaan/provokasi/tekanan…" dikecualikan); (3) berkas analisis kini memuat `waktu_pembuatan`: total detik sesi, detik TIU lokal, waktu verifikasi, dan per penyedia/model jumlah panggilan, berhasil/gagal (beserta alasan), detik rata-rata, detik per soal, serta soal diminta vs diterima. Hanya sesi terakhir yang tercatat bila pembuatan pernah di-pause.
+diff --git a/app/src/main/assets/model_config.json b/app/src/main/assets/model_config.json
+index 62c9cbf..4370a86 100644
+--- a/app/src/main/assets/model_config.json
++++ b/app/src/main/assets/model_config.json
+@@ -248,7 +248,27 @@
+         "bge",
+         "arctic",
+         "gliner",
+-        "nemoguard"
++        "nemoguard",
++        "ising-",
++        "calibration",
++        "esm2",
++        "esmfold",
++        "alphafold",
++        "openfold",
++        "protein",
++        "molmim",
++        "diffdock",
++        "boltz",
++        "evo2",
++        "bionemo",
++        "fourcastnet",
++        "corrdiff",
++        "maxine",
++        "eyecontact",
++        "studiovoice",
++        "usdcode",
++        "usdsearch",
++        "usdvalidate"
+       ],
+       "deprioritize": [
+         "preview",
+diff --git a/app/src/main/java/id/cpnshots/app/data/AnalysisExport.kt b/app/src/main/java/id/cpnshots/app/data/AnalysisExport.kt
+index 1114eea..5dd81eb 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AnalysisExport.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AnalysisExport.kt
+@@ -29,8 +29,8 @@ object AnalysisExport {
+     fun fileName(batchNumber: Int) = "skd_analisis_batch_$batchNumber.json"
+ 
+     /** Mengembalikan lokasi berkas untuk ditampilkan ke pengguna, atau null bila gagal (tidak pernah melempar). */
+-    fun save(context: Context, batch: BatchData): String? = try {
+-        val bytes = buildJson(batch).toByteArray(Charsets.UTF_8)
++    fun save(context: Context, batch: BatchData, stats: GenStats? = null): String? = try {
++        val bytes = buildJson(batch, stats).toByteArray(Charsets.UTF_8)
+         val name = fileName(batch.batchNumber)
+         if (Build.VERSION.SDK_INT >= 29) {
+             saveMediaStore(context, name, bytes)
+@@ -44,7 +44,7 @@ object AnalysisExport {
+         null
+     }
+ 
+-    fun buildJson(batch: BatchData): String {
++    fun buildJson(batch: BatchData, genStats: GenStats? = null): String {
+         val stats = AnalysisStats.compute(batch.questions)
+         val root = JSONObject()
+         root.put("format", "skd-analisis-v1")
+@@ -70,6 +70,7 @@ object AnalysisExport {
+             })
+         }
+         root.put("statistik", st)
++        genStats?.let { root.put("waktu_pembuatan", timingJson(it)) }
+ 
+         val arr = JSONArray()
+         batch.questions.forEach { q ->
+@@ -93,6 +94,28 @@ object AnalysisExport {
+         return root.toString(2)
+     }
+ 
++    private fun round1(x: Double) = Math.round(x * 10) / 10.0
++
++    private fun timingJson(g: GenStats): JSONObject {
++        val o = JSONObject()
++        o.put("catatan", "Hanya sesi terakhir; bila pembuatan pernah di-pause lalu dilanjutkan, sesi sebelumnya tidak tercatat.")
++        o.put("total_detik_sesi_ini", round1(g.totalSeconds()))
++        o.put("tiu_lokal_detik", round1(g.localSeconds))
++        o.put("verifikasi", JSONObject().put("panggilan", g.verifyCalls).put("detik_total", round1(g.verifySeconds)))
++        val per = JSONObject()
++        g.summaries().forEach { (src, s) ->
++            per.put(src, JSONObject().apply {
++                put("panggilan", s.calls); put("berhasil", s.ok); put("gagal", s.failed)
++                put("detik_rata2_per_panggilan", round1(s.avgSeconds))
++                put("detik_per_soal", round1(s.secPerQuestion))
++                put("soal_diminta", s.requested); put("soal_diterima", s.accepted)
++                if (s.failureNotes.isNotEmpty()) put("alasan_gagal", JSONArray(s.failureNotes))
++            })
++        }
++        o.put("per_sumber", per)
++        return o
++    }
++
+     private fun saveMediaStore(context: Context, name: String, bytes: ByteArray) {
+         val resolver = context.contentResolver
+         val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+diff --git a/app/src/main/java/id/cpnshots/app/data/GenStats.kt b/app/src/main/java/id/cpnshots/app/data/GenStats.kt
+new file mode 100644
+index 0000000..92e1186
+--- /dev/null
++++ b/app/src/main/java/id/cpnshots/app/data/GenStats.kt
+@@ -0,0 +1,48 @@
++package id.cpnshots.app.data
++
++/**
++ * Catatan waktu pembuatan satu batch (murni Kotlin): berapa lama tiap panggilan penyedia, berapa yang berhasil,
++ * dan berapa soal yang akhirnya diterima. Hanya mencatat SESI ini; bila pembuatan pernah di-pause lalu dilanjutkan,
++ * sesi sebelumnya tidak ikut tercatat.
++ */
++class GenStats {
++    class Call(val source: String, val requested: Int, val seconds: Double, val ok: Boolean, val note: String) {
++        var accepted = 0
++    }
++
++    class Summary(
++        val calls: Int, val ok: Int, val failed: Int,
++        val avgSeconds: Double, val secPerQuestion: Double,
++        val requested: Int, val accepted: Int,
++        val failureNotes: List<String>
++    )
++
++    private val startNs = System.nanoTime()
++    private val calls = ArrayList<Call>()
++    var localSeconds = 0.0
++    var verifyCalls = 0
++    var verifySeconds = 0.0
++
++    @Synchronized
++    fun record(source: String, requested: Int, seconds: Double, ok: Boolean, note: String = ""): Call {
++        val c = Call(source, requested, seconds, ok, note)
++        calls.add(c)
++        return c
++    }
++
++    fun totalSeconds() = (System.nanoTime() - startNs) / 1e9
++
++    /** Ringkasan per sumber ("Penyedia • model" untuk yang berhasil, nama penyedia untuk yang gagal). */
++    @Synchronized
++    fun summaries(): Map<String, Summary> = calls.groupBy { it.source }.mapValues { (_, l) ->
++        val okCalls = l.filter { it.ok }
++        val req = okCalls.sumOf { it.requested }
++        Summary(
++            calls = l.size, ok = okCalls.size, failed = l.size - okCalls.size,
++            avgSeconds = if (l.isEmpty()) 0.0 else l.sumOf { it.seconds } / l.size,
++            secPerQuestion = if (req == 0) 0.0 else okCalls.sumOf { it.seconds } / req,
++            requested = req, accepted = okCalls.sumOf { it.accepted },
++            failureNotes = l.filter { !it.ok && it.note.isNotBlank() }.map { it.note }.distinct().take(3)
++        )
++    }
++}
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt b/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
+index 528578b..79420b8 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
+@@ -14,6 +14,12 @@ object QuestionChecks {
+             "tidak ada opsi|tidak tersedia|koreksi|ralat|sebenarnya)\\b"
+     )
+     private val genericExplanation = Regex("(?i)(jawaban|opsi)( yang)?( paling)?( benar| tepat)?( adalah)?( jawaban| opsi)? ?\\(?[A-E]\\)?\\.?")
++    // Opsi TKP yang diawali kata pasif/negatif tidak boleh berskor 4-5 ("Menyalahkan...", "Mengabaikan keamanan...").
++    // "Mengabaikan permintaan/provokasi/tekanan..." dikecualikan karena bisa jadi sikap yang benar.
++    private val passiveStart = Regex(
++        "(?i)^(menyalahkan|membiarkan|memalsukan|berbohong|menyembunyikan|mendiamkan|menghindari|" +
++            "mengabaikan(?!\\s+(permintaan|provokasi|ajakan|tekanan|bujukan|intimidasi|ancaman|hasutan|tawaran|ujaran|cemoohan)))\\b"
++    )
+     private val numberToken = Regex("\\d+(?:[.,]\\d+)*")
+     private val stop = setOf(
+         "yang", "dengan", "untuk", "dalam", "adalah", "dari", "pada", "atau", "serta", "agar", "bukan", "sebuah",
+@@ -59,6 +65,10 @@ object QuestionChecks {
+         val opts = q.options.map { it.text.trim().lowercase() }
+         if (opts.any { it.isEmpty() } || opts.toSet().size < opts.size) return "opsi kosong atau kembar"
+ 
++        if (q.category == QuestionCategory.TKP &&
++            q.options.any { it.score >= 4 && passiveStart.containsMatchIn(it.text.trim()) }
++        ) return "opsi pasif/negatif berskor tinggi (gradasi skor TKP janggal)"
++
+         val keyIdx = AnalysisStats.keyIndex(q)
+         if (q.category == QuestionCategory.TIU) {
+             if (admission.containsMatchIn(q.explanation)) return "pembahasan mengaku kunci tidak pas"
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+index d4d3494..c98f4ae 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+@@ -57,8 +57,10 @@ class QuestionGenerator(
+         batchNumber: Int,
+         previousBatches: List<BatchData>,
+         verifyAnswers: Boolean,
+-        onProgress: (GenProgress) -> Unit
++        onProgress: (GenProgress) -> Unit,
++        stats: GenStats? = null
+     ): BatchData {
++        val st = stats ?: GenStats()
+         require(providers.isNotEmpty()) { "Tidak ada penyedia AI yang dipilih." }
+         resolver.beginSession()
+         val total = QuestionCategory.entries.sumOf { it.targetCount }
+@@ -168,6 +170,7 @@ class QuestionGenerator(
+             if (needs.isEmpty()) return@run
+ 
+             report("TIU: membuat soal dengan generator lokal...")
++            val localStartNs = System.nanoTime()
+             val made: List<Question> = withContext(Dispatchers.Default) {
+                 val rnd = Random(System.nanoTime())
+                 val out = ArrayList<Question>()
+@@ -201,6 +204,7 @@ class QuestionGenerator(
+                 }
+                 out
+             }
++            st.localSeconds += (System.nanoTime() - localStartNs) / 1e9
+             if (made.isNotEmpty()) {
+                 tiu.addAll(made)
+                 withContext(Dispatchers.IO) { repository.saveDraft(DraftBatch(batchNumber, collected.values.flatten())) }
+@@ -266,6 +270,14 @@ class QuestionGenerator(
+                     if (startedNs != 0L) {
+                         val sec = (System.nanoTime() - startedNs) / 1e9
+                         if (sec >= 10.0) resolver.recordSpeed(pk.provider, sec / n)
++                        st.record(
++                            pName, n, sec, ok = false,
++                            note = when {
++                                e.quota -> "kuota habis"
++                                e.fatal -> "key ditolak/tidak dapat dipakai"
++                                else -> (e.message ?: "gagal").take(70)
++                            }
++                        )
+                     }
+                     lastError = e
+                     if (e.fatal) {
+@@ -280,7 +292,9 @@ class QuestionGenerator(
+                 }
+                 currentModel = result.model
+                 currentProvider = pName
+-                resolver.recordSpeed(pk.provider, (System.nanoTime() - startedNs) / 1e9 / n)
++                val genSeconds = (System.nanoTime() - startedNs) / 1e9
++                resolver.recordSpeed(pk.provider, genSeconds / n)
++                val callRec = st.record("$pName • ${result.model}", n, genSeconds, ok = true)
+ 
+                 val parsedAll = QuestionParser.parse(result.text, cat)
+                 val parsed = parsedAll
+@@ -371,6 +385,7 @@ class QuestionGenerator(
+                     val others = alive.filter { it.provider != pk.provider }
+                     val shift = if (others.isEmpty()) 0 else Math.floorMod(rotation, others.size)
+                     val verifierOrder = others.drop(shift) + others.take(shift) + alive.filter { it.provider == pk.provider }
++                    val verifyStartNs = System.nanoTime()
+                     val v = verifier.verify(
+                         candidates = verifierOrder,
+                         questions = fresh,
+@@ -381,6 +396,8 @@ class QuestionGenerator(
+                         onQuotaExhausted = { bench(it, "kuota gratis habis") },
+                         onStatus = { msg -> report("${cat.code}: $msg") }
+                     )
++                    st.verifyCalls++
++                    st.verifySeconds += (System.nanoTime() - verifyStartNs) / 1e9
+                     accepted = v.kept
+                     qBad += v.dropped
+                     if (cat != QuestionCategory.TIU) {
+@@ -401,6 +418,7 @@ class QuestionGenerator(
+                     if (accepted.isEmpty()) return
+                 }
+                 qGood = accepted.size
++                callRec.accepted = accepted.size
+                 if (resolver.recordQuality(pk.provider, result.model, qGood, qBad)) {
+                     report("${cat.code}: ${result.model} diabaikan (konsisten menghasilkan soal tidak sesuai)")
+                 }
+diff --git a/app/src/main/java/id/cpnshots/app/service/GenerationService.kt b/app/src/main/java/id/cpnshots/app/service/GenerationService.kt
+index b88279c..36ae560 100644
+--- a/app/src/main/java/id/cpnshots/app/service/GenerationService.kt
++++ b/app/src/main/java/id/cpnshots/app/service/GenerationService.kt
+@@ -17,6 +17,7 @@ import id.cpnshots.app.data.AiClient
+ import id.cpnshots.app.data.AnalysisExport
+ import id.cpnshots.app.data.AppConfig
+ import id.cpnshots.app.data.BatchRepository
++import id.cpnshots.app.data.GenStats
+ import id.cpnshots.app.data.ModelResolver
+ import id.cpnshots.app.data.QuestionGenerator
+ import id.cpnshots.app.data.Syllabus
+@@ -87,17 +88,19 @@ class GenerationService : Service() {
+ 
+         val job: Job = scope.launch {
+             try {
++                val genStats = GenStats()
+                 val newBatch = generator.generateBatch(
+                     providers = providers,
+                     batchNumber = batchNumber,
+                     previousBatches = batches,
+                     verifyAnswers = repository.getVerifyAnswers(),
+-                    onProgress = { p -> onProgress(batchNumber, poolLabel, p) }
++                    onProgress = { p -> onProgress(batchNumber, poolLabel, p) },
++                    stats = genStats
+                 )
+                 withContext(Dispatchers.IO) { repository.appendBatch(newBatch) } // menulis ulang semua batch: jangan di thread utama
+                 GenerationManager.end(null)
+                 // Salinan versi analisis (tanpa jawaban pengguna); menimpa berkas lama bernomor batch sama.
+-                val savedAt = withContext(Dispatchers.IO) { AnalysisExport.save(applicationContext, newBatch) }
++                val savedAt = withContext(Dispatchers.IO) { AnalysisExport.save(applicationContext, newBatch, genStats) }
+                 resultTitle = "Batch $batchNumber selesai"
+                 resultText = "${newBatch.questions.size} soal siap dikerjakan (${newBatch.createdBy})." +
+                     if (savedAt != null) "\nSalinan analisis: $savedAt" else "\nSalinan analisis gagal disimpan."

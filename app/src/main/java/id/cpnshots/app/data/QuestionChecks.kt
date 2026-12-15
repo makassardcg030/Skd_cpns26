@@ -14,6 +14,12 @@ object QuestionChecks {
             "tidak ada opsi|tidak tersedia|koreksi|ralat|sebenarnya)\\b"
     )
     private val genericExplanation = Regex("(?i)(jawaban|opsi)( yang)?( paling)?( benar| tepat)?( adalah)?( jawaban| opsi)? ?\\(?[A-E]\\)?\\.?")
+    // Opsi TKP yang diawali kata pasif/negatif tidak boleh berskor 4-5 ("Menyalahkan...", "Mengabaikan keamanan...").
+    // "Mengabaikan permintaan/provokasi/tekanan..." dikecualikan karena bisa jadi sikap yang benar.
+    private val passiveStart = Regex(
+        "(?i)^(menyalahkan|membiarkan|memalsukan|berbohong|menyembunyikan|mendiamkan|menghindari|" +
+            "mengabaikan(?!\\s+(permintaan|provokasi|ajakan|tekanan|bujukan|intimidasi|ancaman|hasutan|tawaran|ujaran|cemoohan)))\\b"
+    )
     private val numberToken = Regex("\\d+(?:[.,]\\d+)*")
     private val stop = setOf(
         "yang", "dengan", "untuk", "dalam", "adalah", "dari", "pada", "atau", "serta", "agar", "bukan", "sebuah",
@@ -58,6 +64,10 @@ object QuestionChecks {
         if (genericExplanation.matches(q.explanation.trim())) return "tanpa pembahasan (hanya penunjuk opsi)"
         val opts = q.options.map { it.text.trim().lowercase() }
         if (opts.any { it.isEmpty() } || opts.toSet().size < opts.size) return "opsi kosong atau kembar"
+
+        if (q.category == QuestionCategory.TKP &&
+            q.options.any { it.score >= 4 && passiveStart.containsMatchIn(it.text.trim()) }
+        ) return "opsi pasif/negatif berskor tinggi (gradasi skor TKP janggal)"
 
         val keyIdx = AnalysisStats.keyIndex(q)
         if (q.category == QuestionCategory.TIU) {
