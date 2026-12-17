@@ -5,7 +5,7 @@ package id.cpnshots.app.data
  * Penyedia cepat mendapat porsi lebih besar; yang lambat tidak lagi menahan hasil akhir. Bobot = paralel / detik-per-soal.
  */
 object ProviderScheduler {
-    private const val MAX_SLOTS = 4
+    private const val MAX_SLOTS = 8
 
     /**
      * Urutan penyedia untuk satu potongan: pertama = penyedia yang dipilih menurut bobot dan [rotation],

@@ -1,0 +1,131 @@
+diff --git a/README.md b/README.md
+index 968b26a..8e2e6c9 100644
+--- a/README.md
++++ b/README.md
+@@ -66,3 +66,4 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
+ - **Tindak lanjut analisis Batch 4**: (1) model NVIDIA non-obrolan (`ising-calibration`, keluarga protein/sains, dll.) disaring dari daftar kandidat; (2) soal TKP dengan opsi berawalan kata pasif/negatif ("Menyalahkan…", "Mengabaikan situasi…", "Menghindari…", "Membiarkan…") berskor 4–5 dibuang tanpa perlu verifikasi ("Mengabaikan permintaan/provokasi/tekanan…" dikecualikan); (3) berkas analisis kini memuat `waktu_pembuatan`: total detik sesi, detik TIU lokal, waktu verifikasi, dan per penyedia/model jumlah panggilan, berhasil/gagal (beserta alasan), detik rata-rata, detik per soal, serta soal diminta vs diterima. Hanya sesi terakhir yang tercatat bila pembuatan pernah di-pause.
+ - **Percepatan dari data `waktu_pembuatan` Batch 5** (sesi 39 menit, verifikasi rata-rata 380 dtk/panggilan): (1) urutan verifikator kini mengikuti kecepatan teramati (verifikator independen tercepat → pembuat soal → yang lambat), bukan "penyedia lain dulu"; (2) verifikasi punya anggaran sendiri (`verifyBudgetSec` 45 dtk, `verifyTimeoutSec` 35 dtk) dan batas baca per percobaan dipotong sisa anggaran, sehingga satu panggilan tidak melampaui anggarannya; (3) pemutus sirkuit: gagal/lambat beruntun `breakerThreshold` kali → penyedia dijeda `breakerCooldownMin` menit; (4) `requestTimeoutSec` 60, `providerBudgetSec` 90; (5) percobaan verifikasi tercatat per penyedia di `waktu_pembuatan` ("verifikasi • Penyedia").
+ - **Pemeriksa baru**: pembahasan yang tidak menyebut kunci sementara menyebut ≥2 kata opsi lain dibuang (dilewati bila opsi-opsinya sendiri hampir sama); soal skenario <150 karakter dengan pembahasan yang tidak menyebut isi opsi mana pun dibuang; "Mengeluh…" ikut daftar opsi negatif. Soal sederhana/generik yang dipertahankan dihitung sebagai cacat pada pelacak mutu model (`unreliableBadRatio` 0,45).
++- **Tindak lanjut analisis Batch 6** (sesi turun dari 2.347 dtk ke 373 dtk; 75 soal AI terverifikasi): (1) pembahasan yang menyebut TEPAT SATU huruf opsi yang bukan kunci ("Opsi C menunjukkan…" padahal kunci A) dibuang — lolos dari verifikator sebelumnya; (2) opsi TKP yang bersifat tersembunyi/sepihak ("…diam-diam", "…tanpa memberi tahu", "…tanpa izin") berskor 4–5 dibuang; (3) kata Inggris terselip ("months", "because", dst.) dibuang; (4) aturan "stem pendek" hanya untuk TKP (soal TWK faktual yang pendek sah); (5) kecepatan penyedia kini dihitung per soal yang LAYAK (bukan per soal diminta) dan batas porsi potongan dinaikkan ke 8 slot, sehingga penyedia lambat berhasil rendah kebagian jauh lebih sedikit.
+diff --git a/app/src/main/java/id/cpnshots/app/data/ProviderScheduler.kt b/app/src/main/java/id/cpnshots/app/data/ProviderScheduler.kt
+index 8ed88d1..631e85b 100644
+--- a/app/src/main/java/id/cpnshots/app/data/ProviderScheduler.kt
++++ b/app/src/main/java/id/cpnshots/app/data/ProviderScheduler.kt
+@@ -5,7 +5,7 @@ package id.cpnshots.app.data
+  * Penyedia cepat mendapat porsi lebih besar; yang lambat tidak lagi menahan hasil akhir. Bobot = paralel / detik-per-soal.
+  */
+ object ProviderScheduler {
+-    private const val MAX_SLOTS = 4
++    private const val MAX_SLOTS = 8
+ 
+     /**
+      * Urutan penyedia untuk satu potongan: pertama = penyedia yang dipilih menurut bobot dan [rotation],
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt b/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
+index 7979063..cd4844d 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
+@@ -20,6 +20,8 @@ object QuestionChecks {
+         "(?i)^(menyalahkan|membiarkan|memalsukan|berbohong|menyembunyikan|mendiamkan|menghindari|mengeluh|mengeluhkan|" +
+             "mengabaikan(?!\\s+(permintaan|provokasi|ajakan|tekanan|bujukan|intimidasi|ancaman|hasutan|tawaran|ujaran|cemoohan)))\\b"
+     )
++    // Tindakan yang dilakukan secara tersembunyi/sepihak tidak boleh berskor 4-5 di TKP ("memperbaiki data diam-diam").
++    private val secretive = Regex("(?i)diam-diam|tanpa (?:memberi ?tahu|sepengetahuan|izin|melapor)")
+     private val numberToken = Regex("\\d+(?:[.,]\\d+)*")
+     private val stop = setOf(
+         "yang", "dengan", "untuk", "dalam", "adalah", "dari", "pada", "atau", "serta", "agar", "bukan", "sebuah",
+@@ -32,6 +34,11 @@ object QuestionChecks {
+         "an", "it", "at", "which", "or", "can", "was", "have", "has", "its", "their", "reflects", "demonstrates",
+         "shows", "through", "embodies", "while", "because", "when", "where", "rather", "than"
+     )
++    // Kata fungsi/waktu Inggris yang tidak mungkin ada di soal berbahasa Indonesia (satu kemunculan saja sudah cukup).
++    private val looseEnglish = Regex(
++        "(?i)\\b(months|weeks|hours|minutes|years|because|however|which|would|should|could|about|their|there|using|" +
++            "between|during|while|within|without|through|whether|although)\\b"
++    )
+     private val glued = Regex("[a-z]{2}[A-Z]{2,}\\b")
+     private val camel = Regex("\\b[a-z]{3,}[A-Z][a-z]+\\b") // "pesertaRaster", "moralTec"
+ 
+@@ -49,6 +56,7 @@ object QuestionChecks {
+             ) return "aksara asing ($sc)"
+         }
+         if (glued.containsMatchIn(joined) || camel.containsMatchIn(joined)) return "huruf tersambung rusak"
++        if (looseEnglish.containsMatchIn(joined)) return "kata Inggris terselip"
+         if (q.category != QuestionCategory.TIU && joined.contains('|')) return "karakter | liar"
+         val words = Regex("[A-Za-z]+").findAll(joined).map { it.value.lowercase() }.toList()
+         val en = words.count { it in englishWords }
+@@ -68,6 +76,9 @@ object QuestionChecks {
+         if (q.category == QuestionCategory.TKP &&
+             q.options.any { it.score >= 4 && passiveStart.containsMatchIn(it.text.trim()) }
+         ) return "opsi pasif/negatif berskor tinggi (gradasi skor TKP janggal)"
++        if (q.category == QuestionCategory.TKP && q.options.any { it.score >= 4 && secretive.containsMatchIn(it.text) }) {
++            return "opsi tersembunyi/sepihak berskor tinggi (gradasi skor TKP janggal)"
++        }
+ 
+         if (shortStem(q) && genericAboutOptions(q)) return "soal sederhana dengan pembahasan generik"
+ 
+@@ -75,8 +86,9 @@ object QuestionChecks {
+         if (q.category == QuestionCategory.TIU) {
+             if (admission.containsMatchIn(q.explanation)) return "pembahasan mengaku kunci tidak pas"
+             if (!keyNumbersInExplanation(q.options[keyIdx].text, q.explanation)) return "angka kunci tidak muncul di pembahasan"
+-        } else if (explanationPointsElsewhere(q, keyIdx)) {
+-            return "pembahasan menjelaskan opsi selain kunci"
++        } else {
++            if (namesOtherLetter(q, keyIdx)) return "pembahasan menyebut huruf opsi yang bukan kunci"
++            if (explanationPointsElsewhere(q, keyIdx)) return "pembahasan menjelaskan opsi selain kunci"
+         }
+         return null
+     }
+@@ -98,6 +110,17 @@ object QuestionChecks {
+     private fun tokens(s: String): Set<String> =
+         Regex("[a-z]{5,}").findAll(s.lowercase()).map { it.value }.filter { it !in stop }.toSet()
+ 
++    private val letterMention = Regex("\\b(?:[Oo]psi|[Pp]ilihan|[Jj]awaban) \\(?([A-E])\\)?(?![A-Za-z0-9-])")
++
++    /**
++     * Pembahasan yang menyebut TEPAT SATU huruf opsi ("Opsi C menunjukkan...") yang bukan kunci. Huruf sudah dipetakan
++     * mengikuti pengacakan, jadi ketidakcocokan berarti model menulis kunci dan pembahasan yang saling bertentangan.
++     */
++    internal fun namesOtherLetter(q: Question, keyIdx: Int): Boolean {
++        val letters = letterMention.findAll(q.explanation).map { it.groupValues[1] }.toSet()
++        return letters.size == 1 && letters.first() != q.options[keyIdx].label
++    }
++
+     /** Kemiripan kata pembahasan dengan tiap opsi; true bila jelas lebih mirip opsi lain daripada kunci. */
+     internal fun explanationPointsElsewhere(q: Question, keyIdx: Int): Boolean {
+         val e = tokens(q.explanation)
+@@ -126,8 +149,11 @@ object QuestionChecks {
+ 
+     private fun isScenarioType(q: Question) = q.category != QuestionCategory.TIU && q.subtopic != "Bahasa Indonesia"
+ 
+-    /** Soal skenario yang terlalu pendek untuk disebut HOTS (< 150 karakter). */
+-    internal fun shortStem(q: Question) = isScenarioType(q) && q.text.trim().length < 150
++    /**
++     * Soal skenario TKP yang terlalu pendek untuk disebut HOTS (< 150 karakter). Hanya TKP: soal TWK faktual
++     * ("check and balances ... tercermin pada mekanisme...") sah walau pendek.
++     */
++    internal fun shortStem(q: Question) = q.category == QuestionCategory.TKP && q.text.trim().length < 150
+ 
+     /** Pembahasan yang tidak menyebut isi satu pun opsi (templat generik). */
+     internal fun genericAboutOptions(q: Question): Boolean {
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+index ef9952a..506b234 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+@@ -298,7 +298,6 @@ class QuestionGenerator(
+                 currentModel = result.model
+                 currentProvider = pName
+                 val genSeconds = (System.nanoTime() - startedNs) / 1e9
+-                resolver.recordSpeed(pk.provider, genSeconds / n)
+                 val callRec = st.record("$pName • ${result.model}", n, genSeconds, ok = true)
+                 breaker.success(pk.provider)
+ 
+@@ -373,6 +372,9 @@ class QuestionGenerator(
+                     }
+                 }
+ 
++                // Kecepatan efektif = detik per soal yang LAYAK (bukan per soal yang diminta): penyedia lambat yang
++                // banyak menghasilkan soal tertolak mendapat potongan lebih sedikit.
++                resolver.recordSpeed(pk.provider, genSeconds / maxOf(1, fresh.size))
+                 if (fresh.isEmpty()) {
+                     if (qBad > 0 && resolver.recordQuality(pk.provider, result.model, 0, qBad)) {
+                         report("${cat.code}: ${result.model} diabaikan (konsisten menghasilkan soal tidak sesuai)")

@@ -20,6 +20,8 @@ object QuestionChecks {
         "(?i)^(menyalahkan|membiarkan|memalsukan|berbohong|menyembunyikan|mendiamkan|menghindari|mengeluh|mengeluhkan|" +
             "mengabaikan(?!\\s+(permintaan|provokasi|ajakan|tekanan|bujukan|intimidasi|ancaman|hasutan|tawaran|ujaran|cemoohan)))\\b"
     )
+    // Tindakan yang dilakukan secara tersembunyi/sepihak tidak boleh berskor 4-5 di TKP ("memperbaiki data diam-diam").
+    private val secretive = Regex("(?i)diam-diam|tanpa (?:memberi ?tahu|sepengetahuan|izin|melapor)")
     private val numberToken = Regex("\\d+(?:[.,]\\d+)*")
     private val stop = setOf(
         "yang", "dengan", "untuk", "dalam", "adalah", "dari", "pada", "atau", "serta", "agar", "bukan", "sebuah",
@@ -31,6 +33,11 @@ object QuestionChecks {
         "the", "and", "of", "to", "in", "is", "that", "for", "with", "as", "by", "on", "this", "are", "from", "be",
         "an", "it", "at", "which", "or", "can", "was", "have", "has", "its", "their", "reflects", "demonstrates",
         "shows", "through", "embodies", "while", "because", "when", "where", "rather", "than"
+    )
+    // Kata fungsi/waktu Inggris yang tidak mungkin ada di soal berbahasa Indonesia (satu kemunculan saja sudah cukup).
+    private val looseEnglish = Regex(
+        "(?i)\\b(months|weeks|hours|minutes|years|because|however|which|would|should|could|about|their|there|using|" +
+            "between|during|while|within|without|through|whether|although)\\b"
     )
     private val glued = Regex("[a-z]{2}[A-Z]{2,}\\b")
     private val camel = Regex("\\b[a-z]{3,}[A-Z][a-z]+\\b") // "pesertaRaster", "moralTec"
@@ -49,6 +56,7 @@ object QuestionChecks {
             ) return "aksara asing ($sc)"
         }
         if (glued.containsMatchIn(joined) || camel.containsMatchIn(joined)) return "huruf tersambung rusak"
+        if (looseEnglish.containsMatchIn(joined)) return "kata Inggris terselip"
         if (q.category != QuestionCategory.TIU && joined.contains('|')) return "karakter | liar"
         val words = Regex("[A-Za-z]+").findAll(joined).map { it.value.lowercase() }.toList()
         val en = words.count { it in englishWords }
@@ -68,6 +76,9 @@ object QuestionChecks {
         if (q.category == QuestionCategory.TKP &&
             q.options.any { it.score >= 4 && passiveStart.containsMatchIn(it.text.trim()) }
         ) return "opsi pasif/negatif berskor tinggi (gradasi skor TKP janggal)"
+        if (q.category == QuestionCategory.TKP && q.options.any { it.score >= 4 && secretive.containsMatchIn(it.text) }) {
+            return "opsi tersembunyi/sepihak berskor tinggi (gradasi skor TKP janggal)"
+        }
 
         if (shortStem(q) && genericAboutOptions(q)) return "soal sederhana dengan pembahasan generik"
 
@@ -75,8 +86,9 @@ object QuestionChecks {
         if (q.category == QuestionCategory.TIU) {
             if (admission.containsMatchIn(q.explanation)) return "pembahasan mengaku kunci tidak pas"
             if (!keyNumbersInExplanation(q.options[keyIdx].text, q.explanation)) return "angka kunci tidak muncul di pembahasan"
-        } else if (explanationPointsElsewhere(q, keyIdx)) {
-            return "pembahasan menjelaskan opsi selain kunci"
+        } else {
+            if (namesOtherLetter(q, keyIdx)) return "pembahasan menyebut huruf opsi yang bukan kunci"
+            if (explanationPointsElsewhere(q, keyIdx)) return "pembahasan menjelaskan opsi selain kunci"
         }
         return null
     }
@@ -97,6 +109,17 @@ object QuestionChecks {
 
     private fun tokens(s: String): Set<String> =
         Regex("[a-z]{5,}").findAll(s.lowercase()).map { it.value }.filter { it !in stop }.toSet()
+
+    private val letterMention = Regex("\\b(?:[Oo]psi|[Pp]ilihan|[Jj]awaban) \\(?([A-E])\\)?(?![A-Za-z0-9-])")
+
+    /**
+     * Pembahasan yang menyebut TEPAT SATU huruf opsi ("Opsi C menunjukkan...") yang bukan kunci. Huruf sudah dipetakan
+     * mengikuti pengacakan, jadi ketidakcocokan berarti model menulis kunci dan pembahasan yang saling bertentangan.
+     */
+    internal fun namesOtherLetter(q: Question, keyIdx: Int): Boolean {
+        val letters = letterMention.findAll(q.explanation).map { it.groupValues[1] }.toSet()
+        return letters.size == 1 && letters.first() != q.options[keyIdx].label
+    }
 
     /** Kemiripan kata pembahasan dengan tiap opsi; true bila jelas lebih mirip opsi lain daripada kunci. */
     internal fun explanationPointsElsewhere(q: Question, keyIdx: Int): Boolean {
@@ -126,8 +149,11 @@ object QuestionChecks {
 
     private fun isScenarioType(q: Question) = q.category != QuestionCategory.TIU && q.subtopic != "Bahasa Indonesia"
 
-    /** Soal skenario yang terlalu pendek untuk disebut HOTS (< 150 karakter). */
-    internal fun shortStem(q: Question) = isScenarioType(q) && q.text.trim().length < 150
+    /**
+     * Soal skenario TKP yang terlalu pendek untuk disebut HOTS (< 150 karakter). Hanya TKP: soal TWK faktual
+     * ("check and balances ... tercermin pada mekanisme...") sah walau pendek.
+     */
+    internal fun shortStem(q: Question) = q.category == QuestionCategory.TKP && q.text.trim().length < 150
 
     /** Pembahasan yang tidak menyebut isi satu pun opsi (templat generik). */
     internal fun genericAboutOptions(q: Question): Boolean {

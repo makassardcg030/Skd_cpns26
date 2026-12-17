@@ -298,7 +298,6 @@ class QuestionGenerator(
                 currentModel = result.model
                 currentProvider = pName
                 val genSeconds = (System.nanoTime() - startedNs) / 1e9
-                resolver.recordSpeed(pk.provider, genSeconds / n)
                 val callRec = st.record("$pName • ${result.model}", n, genSeconds, ok = true)
                 breaker.success(pk.provider)
 
@@ -373,6 +372,9 @@ class QuestionGenerator(
                     }
                 }
 
+                // Kecepatan efektif = detik per soal yang LAYAK (bukan per soal yang diminta): penyedia lambat yang
+                // banyak menghasilkan soal tertolak mendapat potongan lebih sedikit.
+                resolver.recordSpeed(pk.provider, genSeconds / maxOf(1, fresh.size))
                 if (fresh.isEmpty()) {
                     if (qBad > 0 && resolver.recordQuality(pk.provider, result.model, 0, qBad)) {
                         report("${cat.code}: ${result.model} diabaikan (konsisten menghasilkan soal tidak sesuai)")
