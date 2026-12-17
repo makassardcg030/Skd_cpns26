@@ -22,6 +22,7 @@ object QuestionChecks {
     )
     // Tindakan yang dilakukan secara tersembunyi/sepihak tidak boleh berskor 4-5 di TKP ("memperbaiki data diam-diam").
     private val secretive = Regex("(?i)diam-diam|tanpa (?:memberi ?tahu|sepengetahuan|izin|melapor)")
+    private val scoreWord = Regex("(?i)\\bskor\\b|berskor")
     private val numberToken = Regex("\\d+(?:[.,]\\d+)*")
     private val stop = setOf(
         "yang", "dengan", "untuk", "dalam", "adalah", "dari", "pada", "atau", "serta", "agar", "bukan", "sebuah",
@@ -81,6 +82,8 @@ object QuestionChecks {
         }
 
         if (shortStem(q) && genericAboutOptions(q)) return "soal sederhana dengan pembahasan generik"
+        // "Opsi berskor 5 paling ideal..." membocorkan istilah penilaian dan tidak menjelaskan apa pun.
+        if (q.category != QuestionCategory.TIU && scoreWord.containsMatchIn(q.explanation)) return "pembahasan menyebut istilah penilaian (skor)"
 
         val keyIdx = AnalysisStats.keyIndex(q)
         if (q.category == QuestionCategory.TIU) {

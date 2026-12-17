@@ -67,6 +67,7 @@ class QuestionGenerator(
 
         val collected = LinkedHashMap<QuestionCategory, MutableList<Question>>()
         val draft = repository.loadDraft(batchNumber)
+        draft?.stats?.takeIf { it.isNotBlank() }?.let { st.restore(it) } // lanjutkan catatan waktu dari sesi sebelumnya
         for (cat in QuestionCategory.entries) {
             collected[cat] = draft?.questions?.filter { it.category == cat }?.toMutableList() ?: mutableListOf()
         }
@@ -209,7 +210,7 @@ class QuestionGenerator(
             st.localSeconds += (System.nanoTime() - localStartNs) / 1e9
             if (made.isNotEmpty()) {
                 tiu.addAll(made)
-                withContext(Dispatchers.IO) { repository.saveDraft(DraftBatch(batchNumber, collected.values.flatten())) }
+                withContext(Dispatchers.IO) { repository.saveDraft(DraftBatch(batchNumber, collected.values.flatten(), st.serialize())) }
                 report("TIU: ${made.size} soal dibuat oleh generator lokal (kunci dihitung kode)")
             }
         }
@@ -424,6 +425,8 @@ class QuestionGenerator(
                             }
                         }
                     }
+                    st.verified += v.verified
+                    st.unverified += v.unverified
                     verifiedTotal += v.verified
                     droppedTotal += v.dropped
                     unverifiedTotal += v.unverified
@@ -444,7 +447,7 @@ class QuestionGenerator(
                 list.addAll(accepted)
                 releaseOnce()
                 saveMutex.withLock {
-                    val snap = DraftBatch(batchNumber, collected.values.flatten())
+                    val snap = DraftBatch(batchNumber, collected.values.flatten(), st.serialize())
                     withContext(Dispatchers.IO) { repository.saveDraft(snap) }
                 }
                 report("${cat.code}: ${list.size}/${cat.targetCount} soal tersimpan")
@@ -504,9 +507,9 @@ class QuestionGenerator(
         }
         val rotateNote = if (aiProviders.size > 1) " • rotasi ${aiProviders.size} penyedia" else ""
         val verifyNote = when {
-            verifiedTotal > 0 -> " • $verifiedTotal soal terverifikasi silang" +
-                (if (unverifiedTotal > 0) ", $unverifiedTotal belum terverifikasi" else "")
-            unverifiedTotal > 0 -> " • verifikasi tidak tersedia"
+            st.verified > 0 -> " • ${st.verified} soal terverifikasi silang" +
+                (if (st.unverified > 0) ", ${st.unverified} belum terverifikasi" else "")
+            st.unverified > 0 -> " • verifikasi tidak tersedia"
             else -> ""
         }
         val batch = BatchData(

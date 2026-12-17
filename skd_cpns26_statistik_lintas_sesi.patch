@@ -1,0 +1,203 @@
+diff --git a/README.md b/README.md
+index 8e2e6c9..0648bfe 100644
+--- a/README.md
++++ b/README.md
+@@ -67,3 +67,4 @@ Aplikasi latihan **CAT SKD CPNS HOTS** berbasis Android (Kotlin + Jetpack Compos
+ - **Percepatan dari data `waktu_pembuatan` Batch 5** (sesi 39 menit, verifikasi rata-rata 380 dtk/panggilan): (1) urutan verifikator kini mengikuti kecepatan teramati (verifikator independen tercepat → pembuat soal → yang lambat), bukan "penyedia lain dulu"; (2) verifikasi punya anggaran sendiri (`verifyBudgetSec` 45 dtk, `verifyTimeoutSec` 35 dtk) dan batas baca per percobaan dipotong sisa anggaran, sehingga satu panggilan tidak melampaui anggarannya; (3) pemutus sirkuit: gagal/lambat beruntun `breakerThreshold` kali → penyedia dijeda `breakerCooldownMin` menit; (4) `requestTimeoutSec` 60, `providerBudgetSec` 90; (5) percobaan verifikasi tercatat per penyedia di `waktu_pembuatan` ("verifikasi • Penyedia").
+ - **Pemeriksa baru**: pembahasan yang tidak menyebut kunci sementara menyebut ≥2 kata opsi lain dibuang (dilewati bila opsi-opsinya sendiri hampir sama); soal skenario <150 karakter dengan pembahasan yang tidak menyebut isi opsi mana pun dibuang; "Mengeluh…" ikut daftar opsi negatif. Soal sederhana/generik yang dipertahankan dihitung sebagai cacat pada pelacak mutu model (`unreliableBadRatio` 0,45).
+ - **Tindak lanjut analisis Batch 6** (sesi turun dari 2.347 dtk ke 373 dtk; 75 soal AI terverifikasi): (1) pembahasan yang menyebut TEPAT SATU huruf opsi yang bukan kunci ("Opsi C menunjukkan…" padahal kunci A) dibuang — lolos dari verifikator sebelumnya; (2) opsi TKP yang bersifat tersembunyi/sepihak ("…diam-diam", "…tanpa memberi tahu", "…tanpa izin") berskor 4–5 dibuang; (3) kata Inggris terselip ("months", "because", dst.) dibuang; (4) aturan "stem pendek" hanya untuk TKP (soal TWK faktual yang pendek sah); (5) kecepatan penyedia kini dihitung per soal yang LAYAK (bukan per soal diminta) dan batas porsi potongan dinaikkan ke 8 slot, sehingga penyedia lambat berhasil rendah kebagian jauh lebih sedikit.
++- **Tindak lanjut analisis Batch 7**: (1) statistik waktu & verifikasi (`GenStats`) kini disimpan bersama draf dan TERAKUMULASI lintas pause/lanjutkan; berkas analisis memuat `jumlah_sesi`, `total_detik_semua_sesi`, dan `verifikasi.soal_cocok/soal_tak_terverifikasi` (sebelumnya hanya sesi terakhir, sehingga batch yang dilanjutkan tampak "8,7 detik, 1 soal terverifikasi"); (2) pembahasan TWK/TKP yang menyebut istilah penilaian ("Opsi berskor 5 paling ideal…") dibuang.
+diff --git a/app/src/main/java/id/cpnshots/app/data/AnalysisExport.kt b/app/src/main/java/id/cpnshots/app/data/AnalysisExport.kt
+index 5dd81eb..c2f7479 100644
+--- a/app/src/main/java/id/cpnshots/app/data/AnalysisExport.kt
++++ b/app/src/main/java/id/cpnshots/app/data/AnalysisExport.kt
+@@ -98,10 +98,13 @@ object AnalysisExport {
+ 
+     private fun timingJson(g: GenStats): JSONObject {
+         val o = JSONObject()
+-        o.put("catatan", "Hanya sesi terakhir; bila pembuatan pernah di-pause lalu dilanjutkan, sesi sebelumnya tidak tercatat.")
+-        o.put("total_detik_sesi_ini", round1(g.totalSeconds()))
++        o.put("catatan", "Terakumulasi dari awal batch, termasuk sesi sebelum pause/lanjutkan (draf lama tanpa catatan dimulai dari sesi terakhir).")
++        o.put("jumlah_sesi", g.sessions)
++        o.put("total_detik_semua_sesi", round1(g.totalAllSeconds()))
++        o.put("total_detik_sesi_terakhir", round1(g.totalSeconds()))
+         o.put("tiu_lokal_detik", round1(g.localSeconds))
+-        o.put("verifikasi", JSONObject().put("panggilan", g.verifyCalls).put("detik_total", round1(g.verifySeconds)))
++        o.put("verifikasi", JSONObject().put("panggilan", g.verifyCalls).put("detik_total", round1(g.verifySeconds))
++            .put("soal_cocok", g.verified).put("soal_tak_terverifikasi", g.unverified))
+         val per = JSONObject()
+         g.summaries().forEach { (src, s) ->
+             per.put(src, JSONObject().apply {
+diff --git a/app/src/main/java/id/cpnshots/app/data/BatchRepository.kt b/app/src/main/java/id/cpnshots/app/data/BatchRepository.kt
+index aa3e699..9f5fbe9 100644
+--- a/app/src/main/java/id/cpnshots/app/data/BatchRepository.kt
++++ b/app/src/main/java/id/cpnshots/app/data/BatchRepository.kt
+@@ -132,7 +132,7 @@ class BatchRepository(private val context: Context) {
+             val obj = JSONObject(draftFile.readText(Charsets.UTF_8))
+             if (obj.getInt("batchNumber") != batchNumber) return null
+             val arr = obj.getJSONArray("questions")
+-            DraftBatch(batchNumber, (0 until arr.length()).map { questionFromJson(arr.getJSONObject(it)) })
++            DraftBatch(batchNumber, (0 until arr.length()).map { questionFromJson(arr.getJSONObject(it)) }, obj.optString("stats", ""))
+         } catch (_: Exception) {
+             null
+         }
+@@ -144,6 +144,7 @@ class BatchRepository(private val context: Context) {
+         val arr = JSONArray()
+         draft.questions.forEach { arr.put(questionToJson(it)) }
+         obj.put("questions", arr)
++        if (draft.stats.isNotEmpty()) obj.put("stats", draft.stats)
+         writeAtomic(draftFile, obj.toString())
+     }
+ 
+diff --git a/app/src/main/java/id/cpnshots/app/data/GenStats.kt b/app/src/main/java/id/cpnshots/app/data/GenStats.kt
+index 92e1186..7e0be9a 100644
+--- a/app/src/main/java/id/cpnshots/app/data/GenStats.kt
++++ b/app/src/main/java/id/cpnshots/app/data/GenStats.kt
+@@ -2,8 +2,7 @@ package id.cpnshots.app.data
+ 
+ /**
+  * Catatan waktu pembuatan satu batch (murni Kotlin): berapa lama tiap panggilan penyedia, berapa yang berhasil,
+- * dan berapa soal yang akhirnya diterima. Hanya mencatat SESI ini; bila pembuatan pernah di-pause lalu dilanjutkan,
+- * sesi sebelumnya tidak ikut tercatat.
++ * dan berapa soal yang akhirnya diterima. Disimpan bersama draf sehingga TERAKUMULASI lintas pause/lanjutkan.
+  */
+ class GenStats {
+     class Call(val source: String, val requested: Int, val seconds: Double, val ok: Boolean, val note: String) {
+@@ -22,6 +21,12 @@ class GenStats {
+     var localSeconds = 0.0
+     var verifyCalls = 0
+     var verifySeconds = 0.0
++    /** Soal yang cocok dengan verifikator / yang tidak dapat diverifikasi (kumulatif semua sesi). */
++    var verified = 0
++    var unverified = 0
++    /** Detik dari sesi-sesi sebelumnya dan nomor sesi ini (1 = batch dibuat tanpa jeda). */
++    var priorSeconds = 0.0
++    var sessions = 1
+ 
+     @Synchronized
+     fun record(source: String, requested: Int, seconds: Double, ok: Boolean, note: String = ""): Call {
+@@ -31,6 +36,36 @@ class GenStats {
+     }
+ 
+     fun totalSeconds() = (System.nanoTime() - startNs) / 1e9
++    fun totalAllSeconds() = priorSeconds + totalSeconds()
++
++    private fun clean(t: String) = t.replace('|', '/').replace('\n', ' ').replace('\r', ' ')
++
++    /** Teks sederhana untuk disimpan di draf (kumulatif sampai saat ini). */
++    @Synchronized
++    fun serialize(): String {
++        val sb = StringBuilder()
++        sb.append("S|${totalAllSeconds()}|$sessions|$localSeconds|$verifyCalls|$verifySeconds|$verified|$unverified\n")
++        calls.forEach { sb.append("C|${clean(it.source)}|${it.requested}|${it.seconds}|${if (it.ok) 1 else 0}|${it.accepted}|${clean(it.note)}\n") }
++        return sb.toString()
++    }
++
++    /** Muat catatan dari sesi sebelumnya; sesi ini dihitung sebagai sesi berikutnya. */
++    @Synchronized
++    fun restore(text: String) {
++        for (line in text.lines()) {
++            val p = line.split('|')
++            try {
++                when (p.firstOrNull()) {
++                    "S" -> {
++                        priorSeconds = p[1].toDouble(); sessions = p[2].toInt() + 1
++                        localSeconds = p[3].toDouble(); verifyCalls = p[4].toInt(); verifySeconds = p[5].toDouble()
++                        verified = p[6].toInt(); unverified = p[7].toInt()
++                    }
++                    "C" -> calls.add(Call(p[1], p[2].toInt(), p[3].toDouble(), p[4] == "1", p.getOrElse(6) { "" }).also { it.accepted = p[5].toInt() })
++                }
++            } catch (_: Exception) { /* baris rusak dilewati */ }
++        }
++    }
+ 
+     /** Ringkasan per sumber ("Penyedia • model" untuk yang berhasil, nama penyedia untuk yang gagal). */
+     @Synchronized
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt b/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
+index cd4844d..1d01db3 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionChecks.kt
+@@ -22,6 +22,7 @@ object QuestionChecks {
+     )
+     // Tindakan yang dilakukan secara tersembunyi/sepihak tidak boleh berskor 4-5 di TKP ("memperbaiki data diam-diam").
+     private val secretive = Regex("(?i)diam-diam|tanpa (?:memberi ?tahu|sepengetahuan|izin|melapor)")
++    private val scoreWord = Regex("(?i)\\bskor\\b|berskor")
+     private val numberToken = Regex("\\d+(?:[.,]\\d+)*")
+     private val stop = setOf(
+         "yang", "dengan", "untuk", "dalam", "adalah", "dari", "pada", "atau", "serta", "agar", "bukan", "sebuah",
+@@ -81,6 +82,8 @@ object QuestionChecks {
+         }
+ 
+         if (shortStem(q) && genericAboutOptions(q)) return "soal sederhana dengan pembahasan generik"
++        // "Opsi berskor 5 paling ideal..." membocorkan istilah penilaian dan tidak menjelaskan apa pun.
++        if (q.category != QuestionCategory.TIU && scoreWord.containsMatchIn(q.explanation)) return "pembahasan menyebut istilah penilaian (skor)"
+ 
+         val keyIdx = AnalysisStats.keyIndex(q)
+         if (q.category == QuestionCategory.TIU) {
+diff --git a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+index 506b234..9d99a9b 100644
+--- a/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
++++ b/app/src/main/java/id/cpnshots/app/data/QuestionGenerator.kt
+@@ -67,6 +67,7 @@ class QuestionGenerator(
+ 
+         val collected = LinkedHashMap<QuestionCategory, MutableList<Question>>()
+         val draft = repository.loadDraft(batchNumber)
++        draft?.stats?.takeIf { it.isNotBlank() }?.let { st.restore(it) } // lanjutkan catatan waktu dari sesi sebelumnya
+         for (cat in QuestionCategory.entries) {
+             collected[cat] = draft?.questions?.filter { it.category == cat }?.toMutableList() ?: mutableListOf()
+         }
+@@ -209,7 +210,7 @@ class QuestionGenerator(
+             st.localSeconds += (System.nanoTime() - localStartNs) / 1e9
+             if (made.isNotEmpty()) {
+                 tiu.addAll(made)
+-                withContext(Dispatchers.IO) { repository.saveDraft(DraftBatch(batchNumber, collected.values.flatten())) }
++                withContext(Dispatchers.IO) { repository.saveDraft(DraftBatch(batchNumber, collected.values.flatten(), st.serialize())) }
+                 report("TIU: ${made.size} soal dibuat oleh generator lokal (kunci dihitung kode)")
+             }
+         }
+@@ -424,6 +425,8 @@ class QuestionGenerator(
+                             }
+                         }
+                     }
++                    st.verified += v.verified
++                    st.unverified += v.unverified
+                     verifiedTotal += v.verified
+                     droppedTotal += v.dropped
+                     unverifiedTotal += v.unverified
+@@ -444,7 +447,7 @@ class QuestionGenerator(
+                 list.addAll(accepted)
+                 releaseOnce()
+                 saveMutex.withLock {
+-                    val snap = DraftBatch(batchNumber, collected.values.flatten())
++                    val snap = DraftBatch(batchNumber, collected.values.flatten(), st.serialize())
+                     withContext(Dispatchers.IO) { repository.saveDraft(snap) }
+                 }
+                 report("${cat.code}: ${list.size}/${cat.targetCount} soal tersimpan")
+@@ -504,9 +507,9 @@ class QuestionGenerator(
+         }
+         val rotateNote = if (aiProviders.size > 1) " • rotasi ${aiProviders.size} penyedia" else ""
+         val verifyNote = when {
+-            verifiedTotal > 0 -> " • $verifiedTotal soal terverifikasi silang" +
+-                (if (unverifiedTotal > 0) ", $unverifiedTotal belum terverifikasi" else "")
+-            unverifiedTotal > 0 -> " • verifikasi tidak tersedia"
++            st.verified > 0 -> " • ${st.verified} soal terverifikasi silang" +
++                (if (st.unverified > 0) ", ${st.unverified} belum terverifikasi" else "")
++            st.unverified > 0 -> " • verifikasi tidak tersedia"
+             else -> ""
+         }
+         val batch = BatchData(
+diff --git a/app/src/main/java/id/cpnshots/app/model/Models.kt b/app/src/main/java/id/cpnshots/app/model/Models.kt
+index 642b355..edd5b3b 100644
+--- a/app/src/main/java/id/cpnshots/app/model/Models.kt
++++ b/app/src/main/java/id/cpnshots/app/model/Models.kt
+@@ -64,7 +64,9 @@ data class Question(
+ /** Draf batch yang sedang dibuat bertahap (tersimpan per potongan, bisa dilanjutkan setelah dijeda/gagal). */
+ data class DraftBatch(
+     val batchNumber: Int,
+-    val questions: List<Question>
++    val questions: List<Question>,
++    /** Statistik waktu/verifikasi terakumulasi (lihat GenStats.serialize); kosong pada draf lama. */
++    val stats: String = ""
+ )
+ 
+ /** Progres ujian yang dijeda/ditinggal: jawaban, posisi soal, dan sisa waktu. */

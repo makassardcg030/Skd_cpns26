@@ -98,10 +98,13 @@ object AnalysisExport {
 
     private fun timingJson(g: GenStats): JSONObject {
         val o = JSONObject()
-        o.put("catatan", "Hanya sesi terakhir; bila pembuatan pernah di-pause lalu dilanjutkan, sesi sebelumnya tidak tercatat.")
-        o.put("total_detik_sesi_ini", round1(g.totalSeconds()))
+        o.put("catatan", "Terakumulasi dari awal batch, termasuk sesi sebelum pause/lanjutkan (draf lama tanpa catatan dimulai dari sesi terakhir).")
+        o.put("jumlah_sesi", g.sessions)
+        o.put("total_detik_semua_sesi", round1(g.totalAllSeconds()))
+        o.put("total_detik_sesi_terakhir", round1(g.totalSeconds()))
         o.put("tiu_lokal_detik", round1(g.localSeconds))
-        o.put("verifikasi", JSONObject().put("panggilan", g.verifyCalls).put("detik_total", round1(g.verifySeconds)))
+        o.put("verifikasi", JSONObject().put("panggilan", g.verifyCalls).put("detik_total", round1(g.verifySeconds))
+            .put("soal_cocok", g.verified).put("soal_tak_terverifikasi", g.unverified))
         val per = JSONObject()
         g.summaries().forEach { (src, s) ->
             per.put(src, JSONObject().apply {

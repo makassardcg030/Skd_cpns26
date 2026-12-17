@@ -64,7 +64,9 @@ data class Question(
 /** Draf batch yang sedang dibuat bertahap (tersimpan per potongan, bisa dilanjutkan setelah dijeda/gagal). */
 data class DraftBatch(
     val batchNumber: Int,
-    val questions: List<Question>
+    val questions: List<Question>,
+    /** Statistik waktu/verifikasi terakumulasi (lihat GenStats.serialize); kosong pada draf lama. */
+    val stats: String = ""
 )
 
 /** Progres ujian yang dijeda/ditinggal: jawaban, posisi soal, dan sisa waktu. */

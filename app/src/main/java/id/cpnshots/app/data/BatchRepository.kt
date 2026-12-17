@@ -132,7 +132,7 @@ class BatchRepository(private val context: Context) {
             val obj = JSONObject(draftFile.readText(Charsets.UTF_8))
             if (obj.getInt("batchNumber") != batchNumber) return null
             val arr = obj.getJSONArray("questions")
-            DraftBatch(batchNumber, (0 until arr.length()).map { questionFromJson(arr.getJSONObject(it)) })
+            DraftBatch(batchNumber, (0 until arr.length()).map { questionFromJson(arr.getJSONObject(it)) }, obj.optString("stats", ""))
         } catch (_: Exception) {
             null
         }
@@ -144,6 +144,7 @@ class BatchRepository(private val context: Context) {
         val arr = JSONArray()
         draft.questions.forEach { arr.put(questionToJson(it)) }
         obj.put("questions", arr)
+        if (draft.stats.isNotEmpty()) obj.put("stats", draft.stats)
         writeAtomic(draftFile, obj.toString())
     }
 
