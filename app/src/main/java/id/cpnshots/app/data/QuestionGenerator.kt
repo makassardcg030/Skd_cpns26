@@ -407,6 +407,8 @@ class QuestionGenerator(
                         onQuotaExhausted = { bench(it, "kuota gratis habis") },
                         onAttempt = { prov, sec, ok, note ->
                             st.record("verifikasi • ${prov.shortName}", fresh.size, sec, ok, note)
+                            // verifikasi yang gagal lambat juga menurunkan peringkat kecepatan penyedia itu
+                            if (!ok && sec >= 10.0) resolver.recordSpeed(prov, sec / maxOf(1, fresh.size))
                             if (ok) breaker.success(prov)
                             else if (note != "kuota habis" && breaker.failure(prov)) report("${prov.shortName} dijeda ${config.breakerCooldownMin} menit (verifikasi gagal/lambat berturut-turut)")
                         },

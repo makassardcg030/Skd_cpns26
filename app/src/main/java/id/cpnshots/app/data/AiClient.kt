@@ -65,6 +65,8 @@ class AiClient(
         budgetSec: Int = 0,
         /** > 0 = batas baca per permintaan (detik), tidak melebihi requestTimeoutSec. */
         timeoutSec: Int = 0,
+        /** true = panggilan verifikasi: pilih model ringan lebih dulu. */
+        lightweight: Boolean = false,
         onStatus: (String) -> Unit
     ): AiResult {
         val key = apiKey.trim()
@@ -86,7 +88,7 @@ class AiClient(
 
         for (round in 0 until 2) {
             if (overBudget()) { sawBusy = true; break }
-            val all = resolver.candidates(provider, key, forceRefresh = round > 0)
+            val all = resolver.candidates(provider, key, forceRefresh = round > 0, lightweight = lightweight)
             // Untuk verifikasi: utamakan model BERBEDA dari pembuat soal (lebih independen).
             val candidates = if (excludeModel != null) {
                 all.filter { it != excludeModel } + all.filter { it == excludeModel }
@@ -104,7 +106,7 @@ class AiClient(
                 onStatus("Memakai $model")
                 when (val r = tryModel(provider, key, model, system, prompt, maxTokens, patient, effectiveTimeout(), onStatus)) {
                     is Attempt.Ok -> {
-                        resolver.markGood(provider, model)
+                        resolver.markGood(provider, model, lightweight)
                         return AiResult(r.text, model)
                     }
                     is Attempt.Fatal -> throw AiException(r.message, true)

@@ -25,18 +25,21 @@ class ModelResolver(
         busyUntil.clear()
     }
 
-    suspend fun candidates(provider: AiProvider, apiKey: String, forceRefresh: Boolean = false): List<String> {
+    /** [lightweight] = untuk verifikasi: model ringan lebih dulu, dan "model terakhir berhasil" dipisah dari pembuatan soal. */
+    suspend fun candidates(provider: AiProvider, apiKey: String, forceRefresh: Boolean = false, lightweight: Boolean = false): List<String> {
         val pc = config.providers[provider.id] ?: return emptyList()
         val cached = if (forceRefresh || !pc.discover) null else readCache(provider, allowStale = false)
-        val ranked: List<String> = cached ?: fetchOrFallback(provider, pc, apiKey)
+        val ranked: List<String> = rank(cached ?: fetchOrFallback(provider, pc, apiKey), pc, lightweight)
 
-        val good = prefs.getString("good_${provider.id}", null)
+        val good = prefs.getString(goodKey(provider, lightweight), null)
         val ordered = if (good != null && good in ranked) listOf(good) + ranked.filter { it != good } else ranked
         return ordered.filter { !isUnavailable(provider, it) }.take(pc.maxCandidates)
     }
 
-    fun markGood(provider: AiProvider, model: String) {
-        prefs.edit().putString("good_${provider.id}", model).apply()
+    private fun goodKey(provider: AiProvider, lightweight: Boolean) = if (lightweight) "goodlight_${provider.id}" else "good_${provider.id}"
+
+    fun markGood(provider: AiProvider, model: String, lightweight: Boolean = false) {
+        prefs.edit().putString(goodKey(provider, lightweight), model).apply()
     }
 
     /** Model tidak ada / tidak boleh dipakai akun ini (404): blokir lama. */
@@ -181,22 +184,8 @@ class ModelResolver(
 
     // ---------- Ranking ----------
 
-    private fun rank(ids: List<String>, pc: ProviderConfig): List<String> {
-        return ids.distinct().sortedWith(
-            compareBy<String>(
-                { id -> if (pc.deprioritize.any { id.lowercase().contains(it.lowercase()) }) 1 else 0 },
-                { id -> preferIndex(id, pc) },
-                { id -> -version(id) },
-                { id -> id }
-            )
-        )
-    }
-
-    private fun preferIndex(id: String, pc: ProviderConfig): Int {
-        val low = id.lowercase()
-        val idx = pc.preferOrder.indexOfFirst { low.contains(it.lowercase()) }
-        return if (idx >= 0) idx else pc.preferOrder.size
-    }
+    private fun rank(ids: List<String>, pc: ProviderConfig, lightFirst: Boolean = false): List<String> =
+        ModelRanker.rank(ids, pc.preferOrder, pc.deprioritize, pc.light, lightFirst)
 
     private fun version(id: String): Double {
         val name = id.substringAfterLast('/')

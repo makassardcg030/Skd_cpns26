@@ -18,6 +18,8 @@ data class ProviderConfig(
     val parallel: Int,
     /** false = jangan ambil daftar model dari API, pakai seedModels saja (mis. Z.AI: hanya model Flash yang gratis). */
     val discover: Boolean,
+    /** Model "ringan" (mis. "lite"): terakhir untuk pembuatan soal, pertama untuk verifikasi. */
+    val light: List<String>,
     /** Field JSON tambahan pada body permintaan (mis. {"thinking":{"type":"disabled"}}). */
     val extraBody: String
 )
@@ -51,6 +53,8 @@ data class AppConfig(
     val providerBudgetSec: Int,
     /** Verifikasi: batas waktu total & batas baca per permintaan (jawabannya pendek, jadi tidak perlu lama). */
     val verifyBudgetSec: Int,
+    /** Batas waktu TOTAL satu verifikasi (semua kandidat); lewat itu soal dibiarkan tak terverifikasi. */
+    val verifyChainBudgetSec: Int,
     val verifyTimeoutSec: Int,
     /** Pemutus sirkuit: gagal beruntun sekian kali -> penyedia dijeda sekian menit. */
     val breakerThreshold: Int,
@@ -99,6 +103,7 @@ data class AppConfig(
                     headers = headers,
                     parallel = p.optInt("parallel", 2).coerceIn(1, 6),
                     discover = p.optBoolean("discover", true),
+                    light = p.optJSONArray("light")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
                     extraBody = p.optJSONObject("extraBody")?.toString() ?: "{}"
                 )
             }
@@ -126,6 +131,7 @@ data class AppConfig(
                 maxKeyLongestFraction = root.optDouble("maxKeyLongestFraction", 0.3).coerceIn(0.0, 1.0),
                 providerBudgetSec = root.optInt("providerBudgetSec", 90).coerceAtLeast(30),
                 verifyBudgetSec = root.optInt("verifyBudgetSec", 45).coerceAtLeast(15),
+                verifyChainBudgetSec = root.optInt("verifyChainBudgetSec", 75).coerceAtLeast(20),
                 verifyTimeoutSec = root.optInt("verifyTimeoutSec", 35).coerceAtLeast(10),
                 breakerThreshold = root.optInt("breakerThreshold", 2).coerceAtLeast(1),
                 breakerCooldownMin = root.optInt("breakerCooldownMin", 8).coerceAtLeast(1),

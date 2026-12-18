@@ -50,7 +50,15 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
         val perms = questions.map { (0..4).shuffled() } // perms[i][posisiTampil] = indeks opsi asli
         val prompt = buildPrompt(questions, perms, cat, reference)
 
+        val chainStartNs = System.nanoTime()
+        var attempted = false
         for (c in candidates) {
+            // Anggaran TOTAL verifikasi: setelah terlewati, jangan menelusuri penyedia lain; soal dibiarkan tak terverifikasi.
+            if (attempted && (System.nanoTime() - chainStartNs) / 1_000_000_000L >= config.verifyChainBudgetSec) {
+                onStatus("Verifikasi melewati batas waktu total, soal dibiarkan tanpa verifikasi")
+                break
+            }
+            attempted = true
             var startedNs = 0L
             val result = try {
                 gate(c.provider).withPermit {
@@ -65,6 +73,7 @@ class AnswerVerifier(private val client: AiClient, private val config: AppConfig
                         patient = candidates.size <= 1,
                         budgetSec = if (candidates.size > 1) config.verifyBudgetSec else 0,
                         timeoutSec = config.verifyTimeoutSec,
+                        lightweight = true,
                         onStatus = onStatus
                     )
                 }

@@ -23,10 +23,11 @@
   "tkpMaxWorstScore": 2,
   "providerBudgetSec": 90,
   "verifyBudgetSec": 45,
+  "verifyChainBudgetSec": 75,
   "verifyTimeoutSec": 35,
   "breakerThreshold": 2,
   "breakerCooldownMin": 8,
-  "unreliableMinSamples": 12,
+  "unreliableMinSamples": 8,
   "unreliableBadRatio": 0.45,
   "unreliableCooldownHours": 72,
   "localTiuSubtopics": [
@@ -45,7 +46,6 @@
     "gemini": {
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
       "preferOrder": [
-        "flash-lite",
         "flash"
       ],
       "exclude": [
@@ -64,9 +64,12 @@
         "veo"
       ],
       "deprioritize": [
-        "preview",
         "exp",
-        "thinking"
+        "thinking",
+        "-pro"
+      ],
+      "light": [
+        "lite"
       ],
       "maxCandidates": 6,
       "seedModels": [
